@@ -89,6 +89,32 @@ static void t_rows(void)
     CHECK(sim.real_m == 33 && !guard.notes.raised && guard_end(), "not seen to start");
 }
 
+/* its count of the time at each speed, against the simulator's */
+static void t_time(void)
+{
+    static const unsigned MS[] = {5, 300, 999, 1000, 1500, 1999, 2000, 2001, 3000, 5000, 61000, 3600000};
+    for (unsigned i = 0; i < sizeof MS / sizeof *MS; i++)
+        for (unsigned k = 0; k < sizeof MS / sizeof *MS; k++)
+            for (int off = 0; off < 4; off++) {
+                begin(38, 0);
+                const uint32_t f0 = guard.notes.fast, s0 = guard.notes.slow;
+                sim.ns += (uint64_t)off * 250000000u;
+                sim.ns += MS[i] * 1000000ull; call(0, 0, 0);     /* fast, then a file is opened */
+                call(1, 0, 0); sim.ns += MS[k] * 1000000ull; call(5, 0, 0); call(3, 0, 0);
+                const double fast = (guard.notes.fast - f0) / 32768.0 * 1000, slow = (guard.notes.slow - s0) / 32768.0 * 1000;
+                CHECK(fast > MS[i] + off * 250 - 1 && fast < MS[i] + off * 250 + 80, "%u ms fast: %.1f", MS[i] + (unsigned)off * 250, fast);
+                CHECK(slow > MS[k] - 1 && slow < MS[k] + 200, "%u ms slow: %.1f", MS[k], slow);
+                CHECK(guard_end() && !guard.notes.moved, "not moved");
+            }
+    begin(38, 0); play(3); sim.real_m = 24, sim.pll = PLL_WITH_M(sim.pll, 24), sim.t74 = T74_USB;
+    CHECK(guard_end() && guard.notes.moved, "the OS slowed it and no call came after: owned up to");
+    begin(38, 0); play(3); CHECK(guard_end() && guard.notes.fast && !guard.notes.moved, "a plain end");
+    const uint32_t f = guard.notes.fast; call(0, 0, 0); play(2); CHECK(guard.notes.fast == f, "nothing is counted afterwards");
+    begin(38, 0); call(1, 0, 0); const uint32_t s = guard.notes.slow; sim.ns += 3000000000ull; guard_end(); CHECK(guard.notes.slow - s > 3 * 32768 - 40, "the last stretch at 396 counts too: %u", (unsigned)(guard.notes.slow - s));
+    /* a clock set back or forward by a program */
+    begin(38, 0); guard.mark_s += 1000; call(0, 0, 0); CHECK(guard.notes.fast < 4 * 32768, "%u", (unsigned)guard.notes.fast); guard_end();
+}
+
 static void os_moves(void) { sim.real_m = 24, sim.pll = PLL_WITH_M(sim.pll, 24), sim.t74 = T74_USB; }
 static int part, parts = 1;             /* the long groups in parts, to run side by side */
 static void t_faults(void)
@@ -158,7 +184,7 @@ static void t_random(void)
 int main(int argc, char **argv)
 {
     static const struct { void (*run)(void); const char *name; int part, parts; } G[] = {
-        {t_rules, "guard: every call", 0, 1}, {t_rows, "guard: rows and calls in calls", 0, 1},
+        {t_rules, "guard: every call", 0, 1}, {t_rows, "guard: rows and calls in calls", 0, 1}, {t_time, "guard: time", 0, 1},
         {t_faults, "guard: faults 1/3", 0, 3}, {t_faults, "guard: faults 2/3", 1, 3}, {t_faults, "guard: faults 3/3", 2, 3},
         {t_random, "guard: random 1/3", 0, 3}, {t_random, "guard: random 2/3", 1, 3}, {t_random, "guard: random 3/3", 2, 3}};
     const int groups = (int)(sizeof G / sizeof *G);

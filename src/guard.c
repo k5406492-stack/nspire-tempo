@@ -84,6 +84,18 @@ static ClockResult move_to(unsigned m, int *screen)
     return r;
 }
 
+/* The time since the last look, to the speed it went by at. The free timer (it counts down) says where in its two seconds
+ * it is, the calculator's clock how many times two seconds that were. */
+static void count_time(void)
+{
+    Guard *const g = &guard;
+    const uint32_t t = ticks_now(&g->hw->r), s = g->hw->r.rd(RTC_SECONDS);
+    const uint32_t part = (g->mark - t) & 0xFFFFu, whole = s - g->mark_s < 86400u ? (s - g->mark_s) * FREE_HZ : 0;
+    if (g->timed)
+        *(g->fast ? &g->notes.fast : &g->notes.slow) += part + (whole + FREE_HZ > part ? (whole + FREE_HZ - part) >> 16 << 16 : 0);
+    g->mark = t, g->mark_s = s;
+}
+
 static void give_up(GaveUp why) { if (!guard.notes.gave_up) guard.notes.gave_up = why; }
 
 /* 1: at 396 or below */
@@ -91,6 +103,11 @@ static int lower(void)
 {
     int screen = 1;
     guard.held = 0;
+    if (guard.fast) {
+        count_time();
+        guard.notes.moved |= now_m() != guard.m;
+        guard.fast = 0;
+    }
     if (now_m() <= M_RATED)
         return 1;
     for (int i = 0; i < 3 && now_m() > M_RATED; i++) {
@@ -116,6 +133,8 @@ static void raise(void)
     const ClockResult r = move_to(guard.m, &screen);
     if (r == CLOCK_OK) {
         guard.notes.raised++;
+        count_time();
+        guard.timed = guard.fast = 1;
         return;
     }
     give_up(!screen ? GAVE_SCREEN : r == CLOCK_OS_CHANGED ? GAVE_OS_MOVED : GAVE_SWITCH);
@@ -170,6 +189,7 @@ void guard_after(uint32_t number, int irq_off)
 int guard_end(void)
 {
     const int down = lower();
+    count_time();
     guard.state = GUARD_OFF;
     return down;
 }

@@ -37,6 +37,8 @@ The OS's idling code saves the clock register and puts it back, so a speed stays
 - Programs above 396 MHz are watched. Tempo stands in front of Ndless's handler for calls to the OS
   (`src/guard.c`): calls known to use memory only go on, and for any other the speed drops to 396
   first. It does this only with the Ndless whose handler it recognises.
+- The guard also counts the time at each speed, for the summary: the free timer for the fractions, the
+  calculator's clock for whole seconds.
 - For the moment of a change the main memory sleeps, so the screen shows its own memory.
 
 ## The limit test
@@ -71,7 +73,7 @@ versions and Ndless versions. What it does to the chip or the battery over time.
 
 ## The calculator programs
 
-`tempo.tns` and `tempo_limit.tns` are the ones to use. `make` also builds `tempo_probe` (a report on
+`tempo.tns`, `tempo_396.tns` (the same code without the programs and their guard) and `tempo_limit.tns` are the ones to use. `make` also builds `tempo_probe` (a report on
 the clock's registers, reads only), `tempo_trial` (the first careful changes, 288 to 396 MHz), and
 `tempo_selftest` and `tempo_limitkeys` (the two programs with their keys read from a file).
 

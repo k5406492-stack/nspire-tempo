@@ -95,7 +95,7 @@ static void draw_speed(const App *a, uint16_t *p)
         draw_choice(a, p, 184, PW - 184 - SIDE + 4);
     }
     keys(p, a->locked ? "H\nHistory\nEsc\nLeave" :
-         a->blocked && !app_blocked(a, a->chosen) ? "Del\nAllow\nP\nPrograms\nH\nHistory\nEsc\nLeave" : "P\nPrograms\nH\nHistory\nEsc\nLeave");
+         a->blocked && !app_blocked(a, a->chosen) ? "Del\nAllow\nP\nPrograms\nH\nHistory\nEsc\nLeave" : "P\nPrograms\nC\nCompare\nH\nHistory\nEsc\nLeave");
     if (!a->message[0] && a->fastest > M_RATED) {
         char s[60];
         snprintf(s, sizeof s, "Programs can run at up to %u MHz.", M_MHZ(a->fastest));
@@ -181,6 +181,104 @@ static void draw_programs(const App *a, uint16_t *p)
     message(p, a->message, a->busy ? MARK_BUSY : a->bad_news ? MARK_BAD : MARK_GOOD);
 }
 
+/* ---- how the last program went ---- */
+static void fact(uint16_t *p, int y, const char *what, const char *s, uint16_t c)
+{
+    paint_text(p, &FONT_TEXT, SIDE, y, what, SOFT);
+    paint_text(p, &FONT_BOLD, 128, y, s, c);
+}
+static void draw_summary(const App *a, uint16_t *p)
+{
+    const Summary *const u = &a->sum;
+    const int fast = u->m > M_RATED;
+    char s[PATH_MAX_];
+    int y = 42;
+    snprintf(s, sizeof s, "%s", app_program_name(&a->programs[a->at]));
+    shorten(s, &FONT_TITLE, PW - 2 * SIDE);
+    page(p, s);
+    if (u->seconds < 60)
+        snprintf(s, sizeof s, "%u s", u->seconds ? u->seconds : 1);
+    else if (u->seconds < 3600)
+        snprintf(s, sizeof s, "%u min %u s", u->seconds / 60, u->seconds % 60);
+    else
+        snprintf(s, sizeof s, "%u h %u min", u->seconds / 3600, u->seconds / 60 % 60);
+    fact(p, y, "Ran for", s, TEXT);
+    snprintf(s, sizeof s, "%u MHz", M_MHZ(u->m));
+    fact(p, y += 24, "Speed", s, fast ? AMBER : BLUE);
+    if (u->percent >= 0) {
+        snprintf(s, sizeof s, "%d%% of the time", u->percent);
+        fact(p, y += 24, "At that speed", s, TEXT);
+        if (u->downs)
+            snprintf(s, sizeof s, u->downs == 1 ? "once, for files" : "%u times, for files", u->downs);
+        else
+            snprintf(s, sizeof s, "never");
+        fact(p, y += 24, "Down to 396", s, TEXT);
+    } else if (!fast && u->end_m != u->m) {
+        snprintf(s, sizeof s, "%u MHz", M_MHZ(u->end_m));
+        fact(p, y += 24, "At the end", s, AMBER);
+    }
+    keys(p, "Esc\nBack");
+    message(p, a->message, a->bad_news ? MARK_BAD : MARK_GOOD);
+}
+
+/* ---- 288 and 396 MHz beside each other ---- */
+#define BAR_X 48
+#define BAR_W 176
+static void draw_pair(uint16_t *p, int y, const char *what, unsigned slow, unsigned full, const char *unit)     /* thousandths */
+{
+    const unsigned V[2] = {slow, full}, most = slow > full ? slow : full;
+    char s[40];
+    paint_text(p, &FONT_TEXT, SIDE, y, what, TEXT);
+    if (slow) {                              /* rounded */
+        const int more = (int)(((uint64_t)full * 200 / slow + 1) / 2) - 100;
+        snprintf(s, sizeof s, more < 0 ? "%d%% slower" : "%d%% faster", more < 0 ? -more : more);
+        ending(p, &FONT_BOLD, PW - SIDE, y, s, more > 0 ? BLUE : SOFT);
+    }
+    for (int i = 0; i < 2; i++) {
+        const int at = y + 20 + i * 19, w = most ? (int)((uint64_t)V[i] * BAR_W / most) : 0;
+        const unsigned tenths = V[i] / 100 + (V[i] % 100 >= 50);
+        paint_text(p, &FONT_SMALL, SIDE, at, i ? "396" : "288", SOFT);
+        paint_round(p, BAR_X, at, BAR_W, 14, 4, CARD);
+        if (w >= 8)
+            paint_round(p, BAR_X, at, w, 14, 4, i ? BLUE : FAINT);
+        if (tenths < 1000)
+            snprintf(s, sizeof s, "%u.%u%s", tenths / 10, tenths % 10, unit);
+        else
+            snprintf(s, sizeof s, "%u%s", (tenths + 5) / 10, unit);
+        ending(p, &FONT_SMALL, PW - SIDE, at, s, i ? TEXT : SOFT);
+    }
+}
+static void draw_compare(const App *a, uint16_t *p)
+{
+    const Compared *const c = &a->compared;
+    page(p, "288 and 396 MHz");
+    draw_pair(p, 34, "Drawing pictures", c->slow[JOB_DRAW], c->full[JOB_DRAW], " a second");
+    draw_pair(p, 102, "Copying memory", (unsigned)((uint64_t)c->slow[JOB_COPY] * COPY_BYTES / 1000000),
+              (unsigned)((uint64_t)c->full[JOB_COPY] * COPY_BYTES / 1000000), " MB/s");
+    keys(p, "Enter\nAgain\nEsc\nBack");
+    message(p, a->message, a->bad_news ? MARK_BAD : MARK_GOOD);
+}
+
+/* What the comparison draws over and over, and nobody sees: a bit of everything Tempo draws. */
+void app_draw_sample(uint16_t *p)
+{
+    page(p, "Tempo");
+    paint_arc(p, 90, DIAL_Y, DIAL_R, 5, WAY[0], WAY[M_RATED - M_USB], BLUE);
+    centred(p, &FONT_BIG, 90, DIAL_Y - 29, "396", TEXT);
+    paint_round(p, 184, 33, 128, 114, 10, CARD);
+    button(p, 194, 111, 108, "Enter  Set", BLUE, BACK);
+    keys(p, "P\nPrograms\nC\nCompare\nH\nHistory\nEsc\nLeave");
+    message(p, "The same picture each time, so that only the speed makes a difference.", MARK_GOOD);
+}
+
+/* ---- tempo_396 ---- */
+void app_draw_fix(const App *a, uint16_t *p)
+{
+    page(p, "Tempo");
+    draw_dial(a, p, PW / 2);
+    message(p, a->message, a->busy ? MARK_BUSY : a->bad_news ? MARK_BAD : MARK_GOOD);
+}
+
 /* ---- the history ---- */
 static void draw_history(const App *a, uint16_t *p)
 {
@@ -214,7 +312,11 @@ static void draw_history(const App *a, uint16_t *p)
 
 void app_draw(const App *a, uint16_t *p)
 {
-    if (a->history_open)
+    if (a->summary_open)
+        draw_summary(a, p);
+    else if (a->compare_open)
+        draw_compare(a, p);
+    else if (a->history_open)
         draw_history(a, p);
     else if (a->programs_open)
         draw_programs(a, p);

@@ -17,6 +17,7 @@ M = [(G, "1u << 5 | 1u << 6", "1u << 2 | 1u << 5 | 1u << 6"), (G, "return number
      (G, "        g->state = GUARD_ON;\n", ""), (G, "arg0 & 0x80 && !g->held", "!g->held"), (G, "    else if (irq_off)\n        raise();", "    else\n        raise();"),
      (G, "    else if (irq_off)\n        raise();", ""), (G, "> HOLD)", "> HOLD * 40)"), (G, "    const int down = lower();", "    const int down = 1;"),
      (G, "    lower();\n}\n\nvoid guard_begin", "}\n\nvoid guard_begin"), (G, "|| --g->depth)", "|| (--g->depth, 0))"),
+     (G, "guard.notes.moved |= now_m() != guard.m;", ""), (G, "FREE_HZ - part) >> 16 << 16", "FREE_HZ - part) >> 17 << 16"), (G, "g->fast ? &g->notes.fast : &g->notes.slow", "&g->notes.fast"), (G, "    const int down = lower();\n    count_time();", "    const int down = lower();"),
      (A, "        msr     cpsr_f, r1              @", "        @"), (A, "        str     r0, [sp, #20]\n", ""), (A, "        push    {r0-r3, r12, lr}\n        mrs     r0, cpsr", "        push    {r1-r3, r12, lr}\n        str     r0, [sp, #-4]!\n        mvn     r0, #0\n        str     r0, [sp]\n        mrs     r0, cpsr"),
      (A, "        bicne   r1, r1, #0x20 ", "        @"), (A, "        msr     spsr_cxsf, r1\n", ""), (A, "0x4E455854", "0x4E455855"),
      (H, "lr | (uint32_t)thumb", "lr"), (H, "*(const uint16_t *)(lr - 2) & 0xFFu", "*(const uint16_t *)(lr - 4) & 0xFFu"), (H, "at = OS_CALLS + n;", "at = n;"),
@@ -37,7 +38,7 @@ def one(k):
     try:
         if f == G:
             subprocess.run(["gcc", "-std=gnu11", "-O1", "-w", "-Isrc", *PC, f"{d}/guard.c", "-o", f"{d}/t"], check=True)
-            for i in range(8):
+            for i in range(9):
                 try:
                     if subprocess.run([f"{d}/t", str(i)], capture_output=True, timeout=30).returncode:
                         return True

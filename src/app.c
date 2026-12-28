@@ -294,6 +294,82 @@ static int set_speed(App *a, unsigned m, int keep_marker)
     return good;
 }
 
+int app_fix(App *a)
+{
+    if (a->locked)
+        return 0;                            /* (why is in the message already) */
+    const unsigned from = a->now;
+    a->chosen = M_RATED;
+    if (app_blocked(a, M_RATED)) {
+        say(a, 1, "396 MHz is blocked: it stopped the calculator. Open tempo to allow it.");
+        return 0;
+    }
+    if (!set_speed(a, M_RATED, 0))
+        return 0;
+    if (from != M_RATED && !a->bad_news)
+        snprintf(a->message, sizeof a->message, "Now at 396 MHz. It was at %u.", M_MHZ(from));
+    return 1;
+}
+
+/* ---- comparing 288 and 396 MHz ---- */
+#define JOB_TIME (FREE_HZ / 2)               /* for each job at each speed */
+
+static int go_to(App *a, unsigned m)
+{
+    app_look(a);
+    return a->now == m || (set_speed(a, m, 0) && !a->bad_news);
+}
+
+static int time_jobs(App *a, unsigned m, unsigned *rate)
+{
+    const ProbeHw *const r = &a->hw->clock->r;
+    snprintf(a->message, sizeof a->message, "Working at %u MHz...", M_MHZ(m));
+    a->bad_news = 0, a->busy = 1;
+    a->hw->show(a);
+    a->busy = 0;
+    for (int j = 0; j < JOBS; j++) {
+        const uint32_t t0 = ticks_now(r);
+        uint32_t n = 0, took;
+        do
+            a->hw->job((Job)j), n++;
+        while ((took = ticks_since(r, t0)) < JOB_TIME && n < 10000);
+        rate[j] = (unsigned)((uint64_t)n * FREE_HZ * 1000 / (took ? took : 1));
+    }
+    app_look(a);
+    if (a->now == m && clock_near(a->khz, m))
+        return 1;
+    say(a, 1, "The calculator changed the speed itself just now. Try again.");
+    return 0;
+}
+
+/* First at the speed it has, if that is one of the two; the speed found is back at the end. */
+static void compare(App *a)
+{
+    app_look(a);
+    const unsigned was = a->now;
+    if (app_blocked(a, M_RATED)) {
+        say(a, 1, "396 MHz is blocked, so there is nothing to compare. Press Del to allow it again.");
+        return;
+    }
+    if (!save_state(a)) {                    /* (or it could get down to 288 and not up again) */
+        say(a, 1, "Tempo can't save its notes in this folder, so nothing was changed.");
+        return;
+    }
+    Compared c;
+    for (int i = 0; i < 2; i++) {
+        const int full = (was == M_RATED) ^ i;
+        const unsigned m = full ? M_RATED : M_USB;
+        if (!go_to(a, m) || !time_jobs(a, m, full ? c.full : c.slow))
+            return;
+    }
+    if (!go_to(a, was))
+        return;
+    a->compared = c;
+    a->compare_open = 1;
+    snprintf(a->message, sizeof a->message, was == M_RATED ? "It runs at 396 MHz." : "Back at %u MHz. Esc, Enter: 396.", M_MHZ(was));
+    a->bad_news = 0;
+}
+
 const char *app_program_name(const Program *p)
 {
     static char s[PATH_MAX_];
@@ -342,8 +418,13 @@ static void run_program(App *a)
     a->busy = 0;
     memset(&a->ran, 0, sizeof a->ran);
     a->hw->fill(++a->seed);                  /* a megabyte that nobody should touch meanwhile */
+    const uint32_t began = hw->r.rd(RTC_SECONDS);
     const int ret = a->hw->run(p->path, &a->c, m, &a->ran);
     app_look(a);
+    const uint32_t counted = a->ran.fast + a->ran.slow;
+    a->sum = (Summary){m, hw->r.rd(RTC_SECONDS) - began, a->now, -1, a->ran.raised ? a->ran.raised - 1 : 0};
+    if (m > M_RATED && counted && !a->ran.moved)
+        a->sum.percent = (int)((uint64_t)a->ran.fast * 100 / counted);
     if (a->now > M_RATED)
         clock_restore(&a->c, hw);
     app_look(a);
@@ -364,18 +445,24 @@ static void run_program(App *a)
     if (ret != 0xDEAD)
         note(a, H_RAN, m, a->now);
     a->bad_news = 1;
+    a->summary_open = ret != 0xDEAD;
     if (ret == 0xDEAD)
         snprintf(a->message, sizeof a->message, "%s couldn't be started.", app_program_name(p));
     else if (a->ran.not_lowered)
         snprintf(a->message, sizeof a->message, "%s ended. Going down to 396 MHz failed %u times while it ran, so check its files.", app_program_name(p), a->ran.not_lowered);
     else if (a->ran.gave_up)
         snprintf(a->message, sizeof a->message, "%s ended. It didn't stay at %u MHz: %s.", app_program_name(p), M_MHZ(m), WHY[a->ran.gave_up]);
+    else if (a->ran.moved)
+        snprintf(a->message, sizeof a->message, "%s ended. It didn't stay at %u MHz: %s.", app_program_name(p), M_MHZ(m), WHY[GAVE_OS_MOVED]);
     else if (m > M_RATED && !a->ran.raised)
         snprintf(a->message, sizeof a->message, "%s ended. It ran at 396 MHz: its start wasn't seen.", app_program_name(p));
     else if (!kept)
         snprintf(a->message, sizeof a->message, "%s ended, but Tempo couldn't save its notes. %u MHz will be blocked next time.", app_program_name(p), M_MHZ(m));
     else {
-        snprintf(a->message, sizeof a->message, "%s ran at %u MHz. %u MHz again now.", app_program_name(p), M_MHZ(m), M_MHZ(a->now));
+        if (m <= M_RATED && a->sum.end_m != m)
+            snprintf(a->message, sizeof a->message, "It was at %u MHz when it ended. It is at %u now.", M_MHZ(a->sum.end_m), M_MHZ(a->now));
+        else
+            snprintf(a->message, sizeof a->message, "The calculator is at %u MHz now.", M_MHZ(a->now));
         a->bad_news = 0;
     }
 }
@@ -406,9 +493,22 @@ static void programs_key(App *a, AppKey key)
 
 void app_key(App *a, AppKey key)
 {
+    if (a->summary_open || (a->compare_open && key != K_SET && key != K_COMPARE)) {
+        if (key != K_NONE) {                 /* back to where it was opened */
+            a->summary_open = a->compare_open = 0;
+            if (!a->bad_news)
+                a->message[0] = 0;
+        }
+        return;
+    }
     if (key == K_LEAVE && !a->history_open && !a->programs_open)
         a->leave = 1;
-    if (key == K_HISTORY)
+    if (a->compare_open || (key == K_COMPARE && !a->locked && !a->history_open && !a->programs_open)) {
+        if (key == K_NONE)
+            return;
+        a->compare_open = 0;
+        compare(a);
+    } else if (key == K_HISTORY)
         a->history_open ^= 1;
     else if (a->history_open) {
         if (key != K_NONE)

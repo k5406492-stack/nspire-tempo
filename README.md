@@ -6,6 +6,7 @@ Set the processor speed of a TI-Nspire CX II, and give each program a speed of i
 | | |
 |---|---|
 | ![The speed screen](docs/speed.png) | ![Programs, each with its speed](docs/programs.png) |
+| ![288 and 396 MHz compared](docs/compare.png) | ![How a program went](docs/summary.png) |
 | ![The limit test](docs/limit.png) | ![The history](docs/history.png) |
 
 (Pictures from the PC build, which draws the same screens, with made-up results.)
@@ -20,7 +21,10 @@ other OS version Tempo shows the speed and changes nothing. It isn't for the old
 - **288 to 396 MHz for everything**, in steps of 12. The speed stays when you leave Tempo.
 - **Up to 456 MHz for the programs you choose**, once the limit test has shown what your calculator
   can take. 396 MHz is back when the program ends.
+- **One press.** `tempo_396` sets 396 MHz, says so and closes: open it after plugging in.
 - **It measures.** The number on the dial is timed, not read from a setting.
+  It can also show what 396 MHz gives you over 288, by doing the same work at both.
+- **It tells how a program went:** how long it ran, how much of that at the speed you chose.
 - **It remembers what went wrong.** A speed that stops the calculator is blocked the next time.
 
 On the calculator it was made with, the game [Terrane](https://github.com/k5406492-stack/terrane)
@@ -40,8 +44,8 @@ Up to 396 MHz is what the calculator does by itself. **Above that is overclockin
 
 ## Installing
 
-1. Download `tempo.tns` and `tempo_limit.tns` from the [latest release](../../releases/latest).
-2. Send both to **the same folder** on the calculator, one of their own such as `tempo`, for example
+1. Download `tempo.tns`, `tempo_396.tns` and `tempo_limit.tns` from the [latest release](../../releases/latest).
+2. Send them to **the same folder** on the calculator, one of their own such as `tempo`, for example
    with the TI-Nspire software. They keep their notes there.
 3. Open `tempo`. If the calculator says the format isn't supported, start Ndless first.
 
@@ -50,9 +54,17 @@ Up to 396 MHz is what the calculator does by itself. **Above that is overclockin
 **Speed:** left and right choose, Enter sets. The dial shows the speed now, the dot the one you chose.
 
 **Programs** (P): up and down choose a program, left and right its speed, Enter runs it. Tempo has to
-start the program for its speed to count. It lists every Ndless program it finds, up to 60.
+start the program for its speed to count. It lists every Ndless program it finds, up to 60. When the
+program ends, Tempo shows how long it ran, and for a speed above 396 how much of the time it had that
+speed and how often it went down to 396 for files.
+
+**Compare** (C): draws the same picture and copies the same memory for half a second each, at 288 and at
+396 MHz, and shows both. Afterwards the speed is what it was.
 
 **History** (H): every change, and how it went.
+
+**tempo_396** does one thing: 396 MHz, checked, in a few seconds. It closes by itself. The calculator
+can slow down again the next time a cable goes in; then open it again.
 
 **Del** allows a blocked speed again. **Esc** goes back. Tempo closes by itself after three minutes
 without a key.
@@ -93,8 +105,9 @@ On Linux, or Ubuntu under WSL, with the [Ndless SDK](https://github.com/ndless-n
 `PATH`, `gcc`, `make`, `python3`, `gcc-arm-linux-gnueabi` and `qemu-user`:
 
 ```
-git clone https://github.com/k5406492-stack/terrane      # beside this folder: the limit test draws its scenes
-make                    # build/tempo.tns, build/tempo_limit.tns and a few for testing
+# beside this folder: the limit test draws its scenes. Later versions have more parts and don't fit
+git clone --branch v2.3.1 https://github.com/k5406492-stack/terrane
+make                    # build/tempo.tns, tempo_396.tns, tempo_limit.tns and a few for testing
 bash tools/check_all.sh # every check on the PC, about a minute
 ```
 

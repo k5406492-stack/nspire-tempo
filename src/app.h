@@ -16,11 +16,24 @@
 #define ROWS 7                       /* programs on the screen */
 #define APP_TESTS 5                  /* looks at memory and speed after each change */
 
-typedef enum { K_NONE, K_LEFT, K_RIGHT, K_SET, K_ALLOW, K_HISTORY, K_LEAVE, K_PROGRAMS, K_UP, K_DOWN } AppKey;
+typedef enum { K_NONE, K_LEFT, K_RIGHT, K_SET, K_ALLOW, K_HISTORY, K_LEAVE, K_PROGRAMS, K_UP, K_DOWN, K_COMPARE } AppKey;
 typedef enum { H_OK, H_FAILED, H_MEMORY, H_FROZE, H_ALLOWED, H_RAN, H_KINDS } HistoryKind;
 typedef struct { unsigned number, from, to, khz; HistoryKind kind; } HistoryLine;  /* from, to: MHz */
 
 typedef struct { char path[PATH_MAX_]; unsigned m; } Program;
+
+/* What the two speeds are compared with, and how often a second each was done, in thousandths */
+typedef enum { JOB_DRAW, JOB_COPY, JOBS } Job;
+#define COPY_BYTES 153600u           /* memory copied by one JOB_COPY, nine times the cache */
+typedef struct { unsigned slow[JOBS], full[JOBS]; } Compared;        /* at 288 and at 396 MHz */
+
+/* How the last program went. */
+typedef struct {
+    unsigned m, seconds;
+    unsigned end_m;                  /* the speed found when it ended */
+    int percent;                     /* of its time at m; -1: not known */
+    unsigned downs;                  /* times down to 396 while it ran */
+} Summary;
 
 typedef struct App App;
 typedef struct {
@@ -33,6 +46,7 @@ typedef struct {
     int (*list)(Program *p, int max);        /* the programs in the calculator, only their paths; how many */
     int (*known)(void);                      /* can programs be watched here (hw_guard_known)? */
     int (*run)(const char *path, Clock *c, unsigned m, GuardNotes *notes);   /* as hw_guard_run */
+    void (*job)(Job j);
 } AppHw;
 
 struct App {
@@ -43,7 +57,7 @@ struct App {
     unsigned trying;                 /* as in the state file */
     uint32_t khz, odd, seed;
     unsigned fastest;                /* for programs: from the limit's own notes; 396 without them */
-    int busy, history_open, programs_open, leave;
+    int busy, history_open, programs_open, compare_open, summary_open, leave;
     int locked;                      /* no more changes in this run */
     int hurt;                        /* memory changed: no more files either */
     int bad_news;                    /* the message is about something wrong */
@@ -53,12 +67,18 @@ struct App {
     Program programs[PROGRAMS_MAX];
     int count, at, listed, unsaved;
     GuardNotes ran;                  /* the last program's */
+    Summary sum;
+    Compared compared;
 };
 
 void app_start(App *a, const AppHw *hw);
 void app_key(App *a, AppKey key);
 void app_look(App *a);               /* measure again (the speed may have changed) */
+/* All that tempo_396 does: normal speed, whatever it was. 1: it runs at 396 MHz now. */
+int app_fix(App *a);
 int app_blocked(const App *a, unsigned m);
 const char *app_program_name(const Program *p);      /* without its folder and .tns; one at a time */
 void app_draw(const App *a, uint16_t *picture);      /* screens.c */
+void app_draw_fix(const App *a, uint16_t *picture);  /* tempo_396's only one */
+void app_draw_sample(uint16_t *picture);             /* JOB_DRAW: always the same one */
 #endif

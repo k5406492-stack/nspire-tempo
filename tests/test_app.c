@@ -48,7 +48,8 @@ static void fill(uint32_t s) { called(); seeded = s; fills++; }
 static uint32_t wrong(uint32_t s) { called(); return s != seeded || (hurt_at && fills >= hurt_at) || (hurt_once && fills == hurt_once); }
 static void show(const App *a) { static uint16_t p[PW * PH]; called(); shows++; app_draw(a, p); }
 /* programs: made-up ones; running one goes up and down as the guard does */
-static enum { RUN_WELL, RUN_DEAD, RUN_GAVE_UP, RUN_FAST_FILE, RUN_STUCK, RUN_MEMORY, RUN_SLOWER, RUN_UNSEEN } how;
+static enum { RUN_WELL, RUN_DEAD, RUN_GAVE_UP, RUN_FAST_FILE, RUN_STUCK, RUN_MEMORY, RUN_SLOWER, RUN_UNSEEN, RUN_MOVED } how;
+static uint64_t play_s = 1;
 static int runs, known = 1, marked_right, present = 4;
 static char ran_path[PATH_MAX_];
 static const char *text(int i);
@@ -70,11 +71,13 @@ static int run(const char *path, Clock *c, unsigned m, GuardNotes *n)
     marked_right = st < 0 ? m <= 33 : strstr(text(st), want) != 0;
     *n = (GuardNotes){0};
     if (how == RUN_DEAD) return 0xDEAD;
+    sim.ns += play_s * 1000000000ull;
     if (m <= 33) { if (how == RUN_SLOWER) clock_set(c, &SIM_ARM_HW, 26); return 0; }
     if (how == RUN_UNSEEN) return 0;
     called();
     if (sim.real_m != 33 || clock_hop(c, &SIM_ARM_HW, m) != CLOCK_OK || sim.real_m != m) { marked_right = 0; return 0; }
-    n->raised = 3, n->lowered = 3, n->calls = 100;
+    n->raised = 3, n->lowered = 3, n->calls = 100, n->fast = 900000, n->slow = 100000;
+    if (how == RUN_MOVED) n->moved = 1;
     called();
     if (how == RUN_MEMORY) hurt_at = 1;
     if (how == RUN_STUCK) { sim.fault = FAULT_NO_SLEEP; return 0; }
@@ -84,13 +87,25 @@ static int run(const char *path, Clock *c, unsigned m, GuardNotes *n)
     called();
     return 0;
 }
-static const AppHw HW = {&SIM_ARM_HW, fill, wrong, load, store, show, list, is_known, run};
+/* work that takes as long as the speed says: a picture a loop, a copy partly waiting for memory */
+static int jobs_at[2][JOBS], unplug_at;
+static void job(Job j)
+{
+    called();
+    jobs_at[sim.real_m == 33][j]++;
+    SIM_ARM_HW.r.loop(j == JOB_DRAW ? 2000000 : 500000);
+    if (j == JOB_COPY) sim.ns += 1000000;
+    if (unplug_at && !--unplug_at) sim.real_m = 24, sim.pll = PLL_WITH_M(sim.pll, 24), sim.t74 = T74_USB;
+}
+static const AppHw HW = {&SIM_ARM_HW, fill, wrong, load, store, show, list, is_known, run, job};
+static void start_program(App *a) { app_key(a, K_SET); if (a->summary_open) app_key(a, K_LEAVE); }
 
 static void fresh(unsigned m)
 {
     memset(files, 0, sizeof files);
     sim_reset(m);
-    cut = -1, freeze_at = calls = hurt_at = fills = shows = fast_writes = runs = 0, writable = known = 1, how = RUN_WELL, present = 4;
+    cut = -1, freeze_at = calls = hurt_at = fills = shows = fast_writes = runs = 0, writable = known = 1, how = RUN_WELL, present = 4, play_s = 1, unplug_at = 0;
+    memset(jobs_at, 0, sizeof jobs_at);
 }
 /* what the simulator objected to, or 0; "frozen" if the made-up freeze came */
 #define TRY(code) ({ jmp_buf out_; const char *r_ = 0; sim.out = &out_; \
@@ -278,11 +293,11 @@ static void t_programs(void)
             restart(33); CHECK(!a.blocked && !a.trying, "no marker left");
         }
     /* many times over */
-    ready(33); to(38); for (int i = 0; i < 25; i++) { b = TRY(app_key(&a, K_SET)); CHECK(!b && sim.real_m == 33 && !a.bad_news, "time %d", i); } CHECK(runs == 25, "%d", runs);
+    ready(33); to(38); for (int i = 0; i < 25; i++) { b = TRY(start_program(&a)); CHECK(!b && sim.real_m == 33 && !a.bad_news, "time %d", i); } CHECK(runs == 25, "%d", runs);
     /* what can go wrong */
     static const struct { int how; int locked; const char *says; unsigned blocked_next; } W[] = {
         {RUN_DEAD, 0, "couldn't be started", 0}, {RUN_GAVE_UP, 0, "didn't stay at 456", 0}, {RUN_FAST_FILE, 0, "check its files", 0},
-        {RUN_STUCK, 1, "stuck at 456", 38}, {RUN_MEMORY, 1, "Memory changed", 38}, {RUN_UNSEEN, 0, "wasn't seen", 0}};
+        {RUN_MOVED, 0, "didn't stay at 456 MHz: it or", 0}, {RUN_STUCK, 1, "stuck at 456", 38}, {RUN_MEMORY, 1, "Memory changed", 38}, {RUN_UNSEEN, 0, "wasn't seen", 0}};
     for (unsigned i = 0; i < sizeof W / sizeof *W; i++) {
         ready(33); to(38); how = (__typeof__(how))W[i].how;
         b = TRY(app_key(&a, K_SET));
@@ -296,7 +311,7 @@ static void t_programs(void)
     app_key(&a, K_LEAVE); CHECK(a.programs_open && a.bad_news, "says that it can't save"); app_key(&a, K_LEAVE); CHECK(!a.programs_open, "and can be left");
     ready(33); to(38); sim.fault = FAULT_NO_SLEEP; b = TRY(app_key(&a, K_SET)); CHECK(!b && !runs && a.blocked == 38 && a.bad_news && sim.real_m == 33, "%s", a.message);
     sim.fault = 0; app_key(&a, K_SET); CHECK(!runs && strstr(a.message, "Del"), "%s", a.message);
-    to(37); b = TRY(app_key(&a, K_SET)); CHECK(!b && runs == 1, "below it goes: %s", a.message);
+    to(37); b = TRY(start_program(&a)); CHECK(!b && runs == 1, "below it goes: %s", a.message);
     app_key(&a, K_ALLOW); CHECK(!a.blocked && a.programs_open && strstr(a.message, "456"), "%s", a.message);
     ready(33); hurt_at = 1; to(38); b = TRY(app_key(&a, K_SET)); CHECK(!b && !runs && a.locked && !fast_writes && sim.real_m == 33, "memory wrong in the test before: %s", a.message);
     fresh(33); present = 0; app_start(&a, &HW); app_key(&a, K_PROGRAMS); app_key(&a, K_SET); app_key(&a, K_RIGHT); app_key(&a, K_DOWN); CHECK(!runs && !a.unsaved, "no programs");
@@ -329,12 +344,115 @@ static void t_programs(void)
     }
 }
 
-static void picture(const char *name)
+/* how a program went */
+static void t_summary(void)
+{
+    const char *b;
+    static const struct { unsigned m; int how; uint64_t s; int percent; unsigned downs, end; } S[] = {
+        {38, RUN_WELL, 754, 90, 2, 33}, {33, RUN_WELL, 5, -1, 0, 33}, {28, RUN_WELL, 4000, -1, 0, 28}, {33, RUN_SLOWER, 9, -1, 0, 26},
+        {38, RUN_MOVED, 60, -1, 2, 33}, {38, RUN_UNSEEN, 60, -1, 0, 33}, {38, RUN_GAVE_UP, 60, 90, 2, 33}};
+    for (unsigned i = 0; i < sizeof S / sizeof *S; i++) {
+        ready(33); to(S[i].m); how = (__typeof__(how))S[i].how, play_s = S[i].s;
+        b = TRY(app_key(&a, K_SET));
+        CHECK(!b && a.summary_open && a.sum.m == S[i].m && a.sum.seconds >= S[i].s && a.sum.seconds <= S[i].s + 1 && a.sum.percent == S[i].percent && a.sum.downs == S[i].downs && a.sum.end_m == S[i].end,
+              "%u: %s, %u s, %d%%, %u downs, end x%u: %s", i, b, a.sum.seconds, a.sum.percent, a.sum.downs, a.sum.end_m, a.message);
+        app_draw(&a, (uint16_t[PW * PH]){0});
+        app_key(&a, K_NONE); CHECK(a.summary_open, "stays");
+        const int bad = a.bad_news;
+        app_key(&a, i % 2 ? K_SET : K_LEAVE);
+        CHECK(!a.summary_open && a.programs_open && !a.leave && runs == 1 && (a.message[0] != 0) == bad, "%u: back to the list, nothing started: %s", i, a.message);
+    }
+    ready(33); how = RUN_DEAD; app_key(&a, K_SET); CHECK(!a.summary_open, "none for a program that didn't start");
+    ready(33); to(38); how = RUN_MEMORY; b = TRY(app_key(&a, K_SET)); CHECK(!b && !a.summary_open && a.locked, "none when memory changed");
+}
+
+static void t_compare(void)
+{
+    const char *b;
+    for (unsigned was = 24; was <= 33; was++) {
+        fresh(was); app_start(&a, &HW);
+        b = TRY(app_key(&a, K_COMPARE));
+        CHECK(!b && a.compare_open && !a.bad_news && sim.real_m == was && a.now == was && !a.trying && !a.blocked && sim_settled() && !fast_writes, "from x%u: %s, x%u: %s", was, b, sim.real_m, a.message);
+        CHECK(jobs_at[0][0] && jobs_at[1][0] && jobs_at[0][1] && jobs_at[1][1] && sim.highest_m == 33, "both done at both");
+        const double draw = (double)a.compared.full[0] / a.compared.slow[0], copy = (double)a.compared.full[1] / a.compared.slow[1];
+        CHECK(draw > 1.36 && draw < 1.39 && copy > 1.1 && copy < draw - 0.02, "drawing %.3f, copying %.3f", draw, copy);
+        CHECK(a.lines == (was == 24 || was == 33 ? 2 : 3), "%d changes from x%u", a.lines, was);
+        app_draw(&a, (uint16_t[PW * PH]){0});
+        const unsigned w = sim.writes;
+        app_key(&a, K_NONE); CHECK(a.compare_open, "stays");
+        app_key(&a, K_LEAVE); CHECK(!a.compare_open && !a.leave && !a.message[0] && sim.writes == w, "Esc goes back");
+        restart(was); CHECK(!a.blocked && !a.message[0], "no marker left");
+    }
+    fresh(24); app_start(&a, &HW); app_key(&a, K_COMPARE); const int n = a.lines; b = TRY(app_key(&a, K_SET)); CHECK(!b && a.compare_open && a.lines == n + 2, "again");
+    app_key(&a, K_RIGHT); CHECK(!a.compare_open && a.chosen == 33, "any other key goes back");
+    /* not from elsewhere, not when nothing may be changed */
+    fresh(33); app_start(&a, &HW); app_key(&a, K_PROGRAMS); app_key(&a, K_COMPARE); CHECK(!a.compare_open && !sim.writes && a.programs_open, "not in the programs");
+    fresh(33); app_start(&a, &HW); app_key(&a, K_HISTORY); app_key(&a, K_COMPARE); CHECK(!a.compare_open && !sim.writes, "not in the history");
+    fresh(33); sim.other_code = 1; app_start(&a, &HW); app_key(&a, K_COMPARE); CHECK(!a.compare_open && !sim.writes, "not when locked");
+    fresh(33); app_start(&a, &HW); a.blocked = 33; app_key(&a, K_COMPARE); CHECK(!a.compare_open && !sim.writes && a.bad_news && strstr(a.message, "Del"), "%s", a.message);
+    fresh(33); app_start(&a, &HW); writable = 0; app_key(&a, K_COMPARE); CHECK(!a.compare_open && !sim.writes && a.bad_news && sim.real_m == 33, "can't save, so it doesn't go down either: %s", a.message);
+    /* the cable goes in in the middle */
+    int told = 0;
+    for (int at = 1; at < 80; at++) {
+        fresh(33); app_start(&a, &HW); unplug_at = at;
+        b = TRY(app_key(&a, K_COMPARE));
+        CHECK(!b && !a.blocked && !a.locked, "%d: %s %s", at, b, a.message);
+        CHECK(a.compare_open || a.bad_news, "%d: neither a result nor a word", at);
+        if (!a.compare_open) told++;
+        else CHECK(a.compared.full[0] > a.compared.slow[0] * 1.3, "%d: %u and %u", at, a.compared.slow[0], a.compared.full[0]);
+    }
+    CHECK(told > 10, "%d", told);
+    /* a fault on the way up, and a freeze at every moment */
+    fresh(24); app_start(&a, &HW); sim.fault = FAULT_NO_SLEEP; b = TRY(app_key(&a, K_COMPARE)); CHECK(!b && !a.compare_open && a.bad_news && a.blocked == 33 && sim.real_m == 24, "%s", a.message);
+    fresh(24); app_start(&a, &HW); hurt_at = 1; b = TRY(app_key(&a, K_COMPARE)); CHECK(!b && !a.compare_open && a.locked && !fast_writes, "%s", a.message);
+    unsigned marked = 0;
+    for (int at = 1; at < 400; at++) {
+        fresh(24); app_start(&a, &HW); calls = 0, freeze_at = at;
+        b = TRY(app_key(&a, K_COMPARE));
+        const int tried = sim.writes > 0, trying = a.trying != 0;
+        restart(24);
+        if (!b) { CHECK(!a.blocked && at > 60, "%d moments", at); break; }
+        CHECK(!strcmp(b, "frozen") && (!tried || !trying || a.blocked == 33), "moment %d: %s, blocked x%u", at, b, a.blocked);
+        marked += a.blocked != 0;
+    }
+    CHECK(marked > 10 && marked < 40, "%u", marked);
+}
+
+/* tempo_396 */
+static void t_fix(void)
+{
+    const char *b;
+    for (unsigned was = 24; was <= 33; was++) {
+        fresh(was); app_start(&a, &HW);
+        int good = 0;
+        b = TRY(good = app_fix(&a));
+        CHECK(!b && good && !a.bad_news && sim.real_m == 33 && a.now == 33 && !a.trying && sim_settled() && a.lines == (was != 33) && strstr(a.message, was == 33 ? "already" : "Now at 396"), "from x%u: %s %s", was, b, a.message);
+        app_draw_fix(&a, (uint16_t[PW * PH]){0});
+        restart(33); CHECK(!a.blocked && !a.message[0], "no marker left");
+    }
+    fresh(24); store(STATE_FILE, "Tempo state 1\ntrying 0\nblocked 33\nend\n", 39); app_start(&a, &HW);
+    CHECK(!app_fix(&a) && !sim.writes && a.bad_news && strstr(a.message, "Open tempo"), "%s", a.message);
+    fresh(24); store(STATE_FILE, "Tempo state 1\ntrying 38\nblocked 0\nend\n", 39); app_start(&a, &HW);
+    b = TRY(CHECK(app_fix(&a) && a.blocked == 38 && sim.real_m == 33, "456 stopped it, 396 is still all right: %s", a.message)); CHECK(!b, "%s", b);
+    fresh(24); sim.other_code = 1; app_start(&a, &HW); CHECK(!app_fix(&a) && !sim.writes && a.bad_news && a.message[0], "%s", a.message);
+    fresh(24); app_start(&a, &HW); writable = 0; CHECK(!app_fix(&a) && !sim.writes && a.bad_news, "%s", a.message);
+    fresh(24); app_start(&a, &HW); sim.fault = FAULT_NO_SLEEP; int good = 1; b = TRY(good = app_fix(&a)); CHECK(!b && !good && a.bad_news && a.blocked == 33, "%s", a.message);
+    for (int at = 1; at < 200; at++) {
+        fresh(24); app_start(&a, &HW); calls = 0, freeze_at = at;
+        b = TRY(app_fix(&a));
+        const int tried = sim.writes > 0, trying = a.trying != 0;
+        restart(24);
+        if (!b) { CHECK(!a.blocked && at > 15, "%d moments", at); break; }
+        CHECK(!tried || !trying || a.blocked == 33, "moment %d", at);
+    }
+}
+
+static void picture_of(const char *name, void (*draw)(const App *, uint16_t *))
 {
     static uint16_t p[PW * PH];
     char path[80];
     snprintf(path, sizeof path, "build/app_%s.ppm", name);
-    app_draw(&a, p);
+    draw(&a, p);
     FILE *f = fopen(path, "wb");
     fprintf(f, "P6 320 240 255\n");
     for (int i = 0; i < PW * PH; i++) {
@@ -343,8 +461,24 @@ static void picture(const char *name)
     }
     fclose(f);
 }
+static void picture(const char *name) { picture_of(name, app_draw); }
+static void sample(const App *a, uint16_t *p) { (void)a; app_draw_sample(p); }
 static void t_pictures(void)
 {
+    fresh(24); app_start(&a, &HW); app_fix(&a); picture_of("fix", app_draw_fix);
+    a.busy = 1; snprintf(a.message, sizeof a.message, "Setting 396 MHz and testing it..."); picture_of("fix_busy", app_draw_fix); a.busy = 0;
+    fresh(24); store(STATE_FILE, "Tempo state 1\ntrying 0\nblocked 33\nend\n", 39); app_start(&a, &HW); app_fix(&a); picture_of("fix_blocked", app_draw_fix);
+    fresh(24); sim.other_code = 1; app_start(&a, &HW); app_fix(&a); picture_of("fix_odd", app_draw_fix);
+    picture_of("sample", sample);
+    fresh(24); app_start(&a, &HW); app_key(&a, K_COMPARE); picture("compare");
+    a.compared = (Compared){{34777, 345578}, {47827, 475130}}; snprintf(a.message, sizeof a.message, "It runs at 396 MHz."); picture("compare_real");
+    a.compared = (Compared){{4294967295u, 0}, {1, 0}}; picture("compare_odd");
+    ready(33); to(38); play_s = 754; app_key(&a, K_SET); picture("summary");
+    snprintf(a.programs[2].path, sizeof a.programs[2].path, "/games/a program whose name goes on and on and never fits.tns"); a.sum.seconds = 7260, a.sum.downs = 0, a.sum.percent = 100; picture("summary_long");
+    ready(33); to(33); how = RUN_SLOWER; app_key(&a, K_SET); picture("summary_slowed");
+    ready(33); to(38); how = RUN_FAST_FILE; app_key(&a, K_SET); picture("summary_bad");
+    ready(33); to(38); how = RUN_MOVED; app_key(&a, K_SET); picture("summary_moved"); how = RUN_WELL;
+    fresh(33); app_start(&a, &HW); a.blocked = 38; picture("keys_del"); a.blocked = 0;
     fresh(24); app_start(&a, &HW); picture("start");
     app_key(&a, K_SET); picture("set");
     a.chosen = 28; app_key(&a, K_SET); picture("middle");
@@ -389,14 +523,14 @@ static void t_pictures(void)
 
 int main(int argc, char **argv)
 {
-    static void (*const G[])(void) = {t_keys, t_freeze, t_faults, t_files, t_pictures, t_programs};
-    static const char *const N[] = {"app: keys", "app: freezes", "app: faults", "app: files", "app: pictures", "app: programs"};
+    static void (*const G[])(void) = {t_keys, t_freeze, t_faults, t_files, t_pictures, t_programs, t_summary, t_compare, t_fix};
+    static const char *const N[] = {"app: keys", "app: freezes", "app: faults", "app: files", "app: pictures", "app: programs", "app: summary", "app: comparison", "app: tempo_396"};
     FILE *f = fopen("build/switch_arm.bin", "rb");
     arm_bytes = f ? (uint32_t)fread(arm_code, 1, sizeof arm_code, f) : 0;
     if (!arm_bytes) { puts("FAILED: no build/switch_arm.bin"); return 1; }
     fclose(f);
-    if (argc > 1 && !strcmp(argv[1], "groups")) { puts("6"); return 0; }
-    for (int i = 0; i < 6; i++) {
+    if (argc > 1 && !strcmp(argv[1], "groups")) { puts("9"); return 0; }
+    for (int i = 0; i < 9; i++) {
         if (argc > 1 && atoi(argv[1]) != i) continue;
         const unsigned c0 = checks, f0 = failed;
         G[i]();

@@ -12,7 +12,7 @@ TRIAL = src/decode.c src/change.c src/trial.c src/probe.c src/hw_read_nspire.c s
 APP = src/decode.c src/change.c src/probe.c src/hw_read_nspire.c src/hw_switch_nspire.c src/paint.c src/font.c src/app.c src/screens.c src/parts.c \
   src/guard.c src/hw_guard_nspire.c
 
-all: build/tempo.tns build/tempo_limit.tns build/tempo_limitkeys.tns build/tempo_selftest.tns build/tempo_probe.tns build/tempo_trial.tns
+all: build/tempo.tns build/tempo_396.tns build/tempo_limit.tns build/tempo_limitkeys.tns build/tempo_selftest.tns build/tempo_probe.tns build/tempo_trial.tns
 
 build/nspire/main_selftest_nspire.o: src/main_app_nspire.c $(HDRS)
 	@mkdir -p $(@D)
@@ -21,13 +21,19 @@ build/tempo.elf: $(APP:src/%.c=build/nspire/%.o) build/nspire/main_app_nspire.o 
 	nspire-ld $^ -o $@ -Wl,--gc-sections
 build/tempo_selftest.elf: $(APP:src/%.c=build/nspire/%.o) build/nspire/main_selftest_nspire.o build/nspire/switch_arm.o build/nspire/guard_arm.o
 	nspire-ld $^ -o $@ -Wl,--gc-sections
-build/tempo.tns build/tempo_selftest.tns: %.tns: %.elf
+# normal speed at once: Tempo without the programs and their guard
+build/nspire/main_396_nspire.o: src/main_app_nspire.c $(HDRS)
+	@mkdir -p $(@D)
+	nspire-gcc $(WARN) -O2 -marm -DTEMPO_FIX -c $< -o $@
+build/tempo_396.elf: $(patsubst src/%.c,build/nspire/%.o,$(filter-out %guard.c %guard_nspire.c,$(APP))) build/nspire/main_396_nspire.o build/nspire/switch_arm.o
+	nspire-ld $^ -o $@ -Wl,--gc-sections
+build/tempo.tns build/tempo_selftest.tns build/tempo_396.tns: %.tns: %.elf
 	genzehn --input $< --output $@.zehn --name "Tempo" --author "Tempo" --version 1 --240x320-support true --uses-lcd-blit true
 	make-prg $@.zehn $@
 	rm $@.zehn
 
 # the stability test, with Terrane's world and renderer in it: compiled from its own sources, into
-# this folder
+# this folder. It has to be Terrane 2.3.1 or 2.3.2: later ones have more parts
 TERRANE = assets draw world worldgen render player game gamelog ticker save savefile title title_art items bag ui icons \
   daytime water animals foes pause far light lamps still hand chips you chests village turn skins shapes sprites furnace \
   drops growth weather arrows spark textures creatures

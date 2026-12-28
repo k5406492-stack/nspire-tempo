@@ -8,7 +8,7 @@ arm-linux-gnueabi-gcc -Wall -Wextra -Werror -std=gnu11 -O2 -marm -mcpu=arm926ej-
 timeout 50 qemu-arm $Q > build/qemu.txt 2>&1 && ! grep -q FAILED build/qemu.txt \
   && say "1. $(tail -1 build/qemu.txt)" ok || say "1. FAILED: $(cat build/qemu.txt)" no
 arm-none-eabi-nm build/terrane/*.o | awk '$2~/[Tt]/{print $3}' | sort -u > build/terrane.names
-for P in tempo_trial tempo tempo_selftest tempo_limit tempo_limitkeys; do
+for P in tempo_trial tempo tempo_396 tempo_selftest tempo_limit tempo_limitkeys; do
 echo "--- $P"
 E=build/$P.elf N=build/$P
 arm-none-eabi-nm $E > $N.nm; arm-none-eabi-objdump -d $E > $N.dis

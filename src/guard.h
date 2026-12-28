@@ -15,6 +15,8 @@ typedef struct {
     unsigned not_lowered;            /* such calls made at the raised speed, because going down failed */
     unsigned screen_moved;           /* changes for which the screen had to be shown from its own memory */
     unsigned longest;                /* the longest change, waiting for the screen included, 1/32768 s */
+    uint32_t fast, slow;             /* 1/32768 s at the raised speed and at another, from the first raise on */
+    int moved;                       /* a time counted as fast wasn't all of it: somebody else set another speed */
     GaveUp gave_up;                  /* why it stopped raising; the program goes on at 396 */
 } GuardNotes;
 
@@ -24,6 +26,8 @@ typedef struct {
     unsigned m;
     int state, depth, held;
     uint32_t held_at, screen;
+    int timed, fast;                 /* the time is being counted; as fast */
+    uint32_t mark, mark_s;           /* counted up to here: the free timer, the calculator's clock */
     GuardNotes notes;
 } Guard;
 

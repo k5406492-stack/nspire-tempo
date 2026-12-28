@@ -39,6 +39,7 @@ if "--app" in sys.argv:
                                   "_ZL28lcd_blit_320x240_320x240_565Pv"], "Ndless: the screen, as every game does"))
 if "--app" in sys.argv and "--limit" not in sys.argv:
     ALLOWED.update(dict.fromkeys(["guard_before", "lower", "raise", "note", "save_programs", "save_state", "run_program"], "reads the clock register"))
+    ALLOWED["count_time"] = "reads the calculator's clock"
     ALLOWED["guard_begin"] = "reads the screen's address"
     ALLOWED["move_to"] = "the screen to its own memory for a change, and back (tests/test_guard.c)"
 SEEN = "clock_place" if "--trial" in sys.argv else "probe_run"
