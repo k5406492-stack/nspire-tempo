@@ -1,0 +1,444 @@
+#include "app.h"
+#include <stdio.h>
+#include <string.h>
+#include "probe.h"
+
+/* ---- files ---- */
+/* The state file holds the freeze marker. It is written before every raise with the speed being
+ * tried, and again once that speed has passed its test; a speed still in it at the next start
+ * froze the calculator, or somebody pressed reset. "end" shows that all of it was written. */
+static int may_write(const App *a) { return !a->hurt && PLL_M(a->hw->clock->r.rd(PMU_PLL)) <= M_RATED; }
+
+static int save_state(App *a)
+{
+    char buf[80];
+    Text t = {buf, sizeof buf, 0};
+    if (!may_write(a))
+        return 0;
+    text_add(&t, "Tempo state 1\ntrying %u\nblocked %u\nend\n", a->trying, a->blocked);
+    return a->hw->store(STATE_FILE, buf, (int)t.len);
+}
+
+static int in_range(unsigned m) { return m == 0 || (m > M_USB && m <= M_HARD_CAP); }
+
+/* 1: read; 0: there is none; -1: damaged */
+static int load_state(App *a)
+{
+    char buf[80];
+    unsigned trying, blocked;
+    int end = 0;
+    const int n = a->hw->load(STATE_FILE, buf, sizeof buf - 1);
+    if (n < 0)
+        return 0;
+    buf[n] = 0;
+    if (sscanf(buf, "Tempo state 1\ntrying %3u\nblocked %3u\nend%n", &trying, &blocked, &end) != 2 || !end ||
+        !in_range(trying) || !in_range(blocked))
+        return -1;
+    a->trying = trying, a->blocked = blocked;
+    return 1;
+}
+
+static const char *const KIND[H_KINDS] = {"ok", "failed", "memory", "froze", "allowed", "ran"};
+
+static void save_history(const App *a)
+{
+    static char buf[HISTORY_KEPT * 48 + 40];
+    Text t = {buf, sizeof buf, 0};
+    if (!may_write(a))
+        return;
+    text_add(&t, "Tempo history 1: number, from MHz, to MHz, measured kHz\n");
+    for (int i = 0; i < a->lines; i++) {
+        const HistoryLine *h = &a->history[i];
+        text_add(&t, "%u %u %u %u %s\n", h->number, h->from, h->to, h->khz, KIND[h->kind]);
+    }
+    a->hw->store(HISTORY_FILE, buf, (int)t.len);
+}
+
+static void add_history(App *a, const HistoryLine *h)
+{
+    if (a->lines == HISTORY_KEPT)
+        memmove(a->history, a->history + 1, sizeof *a->history * (size_t)--a->lines);
+    a->history[a->lines++] = *h;
+}
+
+static void note(App *a, HistoryKind kind, unsigned from, unsigned to)
+{
+    const HistoryLine h = {a->lines ? a->history[a->lines - 1].number + 1 : 1, M_MHZ(from), M_MHZ(to),
+                           kind == H_FROZE || kind == H_ALLOWED ? 0 : a->khz, kind};
+    add_history(a, &h);
+    save_history(a);
+}
+
+static void load_history(App *a)
+{
+    static char buf[HISTORY_KEPT * 64 + 200];
+    const int n = a->hw->load(HISTORY_FILE, buf, sizeof buf - 1);
+    buf[n > 0 ? n : 0] = 0;
+    for (char *s = buf; s && *s; s = strchr(s, '\n'), s = s ? s + 1 : 0) {     /* what isn't a line is left out */
+        HistoryLine h;
+        char kind[12];
+        if (sscanf(s, "%9u %4u %4u %7u %11s", &h.number, &h.from, &h.to, &h.khz, kind) != 5)
+            continue;
+        for (int k = 0; k < H_KINDS; k++)
+            if (!strcmp(kind, KIND[k]))
+                h.kind = (HistoryKind)k, add_history(a, &h);
+    }
+}
+
+/* How fast programs may go: two steps below what the search passed, and never above M_FASTEST. */
+static unsigned load_fastest(const App *a)
+{
+    char buf[80];
+    unsigned t, p, f;
+    int end = 0;
+    const int n = a->hw->load(LIMIT_FILE, buf, sizeof buf - 1);
+    buf[n > 0 ? n : 0] = 0;
+    if (sscanf(buf, "Tempo limit 1\ntrying %3u\npassed %3u\nfailed %3u\nend%n", &t, &p, &f, &end) != 3 || !end ||
+        p > M_HARD_CAP || (f && f <= p))
+        return M_RATED;
+    return clock_fastest(p);
+}
+
+/* "38 /games/terrane.tns": only those not at 396. A program that isn't there any more is forgotten. */
+static int save_programs(App *a)
+{
+    static char buf[PROGRAMS_MAX * (PATH_MAX_ + 4) + 60];
+    Text t = {buf, sizeof buf, 0};
+    if (!may_write(a))
+        return 0;
+    text_add(&t, "Tempo programs 1: speed / 12 MHz, program\n");
+    for (int i = 0; i < a->count; i++)
+        if (a->programs[i].m != M_RATED)
+            text_add(&t, "%u %s\n", a->programs[i].m, a->programs[i].path);
+    a->unsaved = !a->hw->store(PROGRAMS_FILE, buf, (int)t.len);
+    return !a->unsaved;
+}
+
+static void load_programs(App *a)
+{
+    static char buf[PROGRAMS_MAX * (PATH_MAX_ + 4) + 60];
+    a->count = a->hw->list(a->programs, PROGRAMS_MAX);
+    for (int i = 0; i < a->count; i++)
+        a->programs[i].m = M_RATED;
+    const int n = a->hw->load(PROGRAMS_FILE, buf, sizeof buf - 1);
+    buf[n > 0 ? n : 0] = 0;
+    for (char *s = buf, *next; *s; s = next) {
+        unsigned m;
+        int at = 0;
+        next = s + strcspn(s, "\n");
+        if (*next)
+            *next++ = 0;
+        if (sscanf(s, "%2u /%n", &m, &at) != 1 || !at || m < M_USB || m > a->fastest)
+            continue;
+        for (int i = 0; i < a->count; i++)
+            if (!strcmp(a->programs[i].path, s + at - 1))
+                a->programs[i].m = m;
+    }
+}
+
+/* ---- what happens ---- */
+static void say(App *a, int bad, const char *text) { snprintf(a->message, sizeof a->message, "%s", text); a->bad_news = bad; }
+int app_blocked(const App *a, unsigned m) { return a->blocked && m >= a->blocked; }
+
+/* Can the speed be changed at all here? If not, why. */
+static void judge(App *a)
+{
+    const ClockHw *hw = a->hw->clock;
+    a->khz = clock_measure_khz(&hw->r);
+    a->now = PLL_M(hw->r.rd(PMU_PLL));
+    a->odd = clock_judge(&hw->r, a->khz);
+    if (a->now >= M_USB && a->now <= M_RATED)
+        a->odd &= ~(uint32_t)ODD_SPEED;
+    if (!(a->odd & ODD_MODEL))               /* (another model has nothing at these addresses) */
+        a->odd |= clock_place(hw);
+    for (int i = 0; i < ODD_BITS && !a->locked; i++)
+        if (a->odd & (1u << i)) {
+            snprintf(a->message, sizeof a->message, "Tempo only shows the speed here: %s.", ODD_TEXT[i]);
+            a->bad_news = a->locked = 1;
+        }
+}
+
+void app_look(App *a)
+{
+    a->khz = clock_measure_khz(&a->hw->clock->r);
+    a->now = PLL_M(a->hw->clock->r.rd(PMU_PLL));
+}
+
+void app_start(App *a, const AppHw *hw)
+{
+    memset(a, 0, sizeof *a);
+    a->hw = hw;
+    clock_init(&a->c, M_RATED);
+    a->c.between = 1;
+    a->fastest = load_fastest(a);
+    a->c.max_m = (int)a->fastest;            /* (the slider stops at 396: only programs go faster, watched) */
+    load_history(a);
+    const int state = load_state(a);
+    if (state < 0) {
+        a->blocked = M_USB + 1;
+        say(a, 1, "Tempo's notes were damaged, so nothing above 288 MHz is allowed for now.");
+        save_state(a);
+    } else if (a->trying) {
+        const unsigned m = a->trying;
+        if (!a->blocked || m < a->blocked)
+            a->blocked = m;
+        a->trying = 0;
+        snprintf(a->message, sizeof a->message, "The calculator stopped while trying %u MHz. %s blocked now.",
+                 M_MHZ(m), m == M_RATED ? "That speed is" : "That speed and above are");
+        a->bad_news = 1;
+        save_state(a);                       /* (if this fails the marker stays, which is as good) */
+        note(a, H_FROZE, 0, m);
+    }
+    judge(a);
+    a->chosen = a->now;
+    if (a->chosen < M_USB) a->chosen = M_USB;
+    if (a->chosen > M_RATED) a->chosen = M_RATED;
+    if (!app_blocked(a, M_RATED))
+        a->chosen = M_RATED;                 /* what most people want: one press */
+}
+
+/* The new speed's test, before the marker is taken away. 1: passed. */
+static int test_speed(App *a, unsigned m)
+{
+    for (int i = 0; i < APP_TESTS; i++) {
+        a->hw->fill(++a->seed);
+        a->khz = clock_measure_khz(&a->hw->clock->r);
+        if (a->hw->wrong(a->seed)) {
+            a->hurt = 1;
+            return 0;
+        }
+        if (!clock_near(a->khz, m))
+            return 0;
+    }
+    return 1;
+}
+
+/* The marker for m, m itself, its test, and the marker away again (keep_marker: not that; and back
+ * to 396 first, where files may be written). 1: it passed. What to say is in a->message. */
+static int set_speed(App *a, unsigned m, int keep_marker)
+{
+    const ClockHw *hw = a->hw->clock;
+    app_look(a);
+    const unsigned from = a->now;
+    if (a->locked)
+        return 0;
+    if (m == from) {
+        snprintf(a->message, sizeof a->message, "It already runs at %u MHz.", M_MHZ(m));
+        a->bad_news = 0;
+        return 1;
+    }
+    if (app_blocked(a, m)) {
+        snprintf(a->message, sizeof a->message, "%u MHz is blocked. Press Del to allow it again.", M_MHZ(m));
+        a->bad_news = 1;
+        return 0;
+    }
+    if (m > from) {
+        a->trying = m;
+        if (!save_state(a)) {
+            a->trying = 0;
+            save_state(a);
+            say(a, 1, "Tempo can't save its notes in this folder, so nothing was changed.");
+            return 0;
+        }
+    }
+    snprintf(a->message, sizeof a->message, "Setting %u MHz and testing it...", M_MHZ(m));
+    a->bad_news = 0, a->busy = 1;
+    a->hw->show(a);
+    a->busy = 0;
+
+    a->hw->fill(++a->seed);
+    const ClockResult r = clock_set(&a->c, hw, m);
+    a->hurt |= a->hw->wrong(a->seed) != 0;
+    int good = r == CLOCK_OK && !a->hurt && test_speed(a, m);
+    const int memory = a->hurt;
+    if (r == CLOCK_OK && !good)
+        clock_restore(&a->c, hw);
+    if (good && m > M_RATED && clock_hop(&a->c, hw, M_RATED) != CLOCK_OK) {
+        clock_restore(&a->c, hw);
+        good = 0;
+    }
+    const int refused = r == CLOCK_REFUSED_ODD || r == CLOCK_OS_CHANGED;     /* nothing was tried */
+    if (!good && !refused && m > from && (!a->blocked || m < a->blocked))
+        a->blocked = m;
+    app_look(a);
+    if (good && keep_marker)
+        return 1;
+    a->trying = 0;
+    /* memory that changed: no file is written, so the marker stays and blocks at the next start */
+    const int kept = m < from || save_state(a);
+    if (!refused)
+        note(a, memory ? H_MEMORY : good ? H_OK : H_FAILED, from, m);
+
+    if (good && kept)
+        snprintf(a->message, sizeof a->message, "Now at %u MHz. It stays when you leave Tempo.", M_MHZ(m));
+    else if (good)
+        snprintf(a->message, sizeof a->message, "Now at %u MHz, but Tempo couldn't save its notes. It will be blocked next time.", M_MHZ(m));
+    else if (memory)
+        snprintf(a->message, sizeof a->message, "%u MHz damaged memory. Press reset now and don't save anything.", M_MHZ(m));
+    else if (r == CLOCK_OS_CHANGED)
+        snprintf(a->message, sizeof a->message, "The calculator changed the speed itself just now. Try again.");
+    else if (r == CLOCK_REFUSED_ODD)
+        for (int i = ODD_BITS - 1; i >= 0; i--) {
+            if (a->c.odd & (1u << i))
+                snprintf(a->message, sizeof a->message, "Nothing was changed: %s. Try again.", ODD_TEXT[i]);
+        }
+    else
+        snprintf(a->message, sizeof a->message, "%u MHz didn't work. It runs at %u MHz now.%s", M_MHZ(m), M_MHZ(a->now),
+                 a->c.stuck ? " Turn the calculator off and on." : "");
+    a->bad_news = !(good && kept);
+    a->locked |= memory || a->c.stuck;
+    if (a->now > M_RATED) {
+        a->locked = a->bad_news = 1;
+        snprintf(a->message, sizeof a->message, "It is stuck at %u MHz. Press reset now and don't save anything.", M_MHZ(a->now));
+    }
+    return good;
+}
+
+const char *app_program_name(const Program *p)
+{
+    static char s[PATH_MAX_];
+    const char *const slash = strrchr(p->path, '/');
+    snprintf(s, sizeof s, "%s", slash ? slash + 1 : p->path);
+    char *const dot = strstr(s, ".tns");
+    if (dot)
+        *dot = 0;
+    return s;
+}
+
+/* The program in the list, at its speed; 396 MHz again when it ends. Above 396 the speed is tried
+ * here first, and the marker stays until the program has ended: whatever stops the calculator
+ * meanwhile blocks that speed. */
+static void run_program(App *a)
+{
+    static const char *const WHY[] = {"", "it or the calculator set another speed itself", "the screen didn't follow",
+                                      "a change of speed failed", "it calls the calculator in a way Tempo doesn't know"};
+    const ClockHw *hw = a->hw->clock;
+    if (a->at >= a->count || a->locked)
+        return;
+    const Program *const p = &a->programs[a->at];
+    const unsigned m = p->m, base = m < M_RATED ? m : M_RATED;
+    if (app_blocked(a, m)) {
+        snprintf(a->message, sizeof a->message, "%u MHz is blocked. Press Del to allow it again.", M_MHZ(m));
+        a->bad_news = 1;
+        return;
+    }
+    if (!a->hw->known()) {
+        say(a, 1, "This Ndless isn't the one Tempo knows, so it doesn't start programs.");
+        return;
+    }
+    if (a->unsaved && !save_programs(a)) {
+        say(a, 1, "Tempo can't save its notes in this folder, so nothing was started.");
+        return;
+    }
+    app_look(a);
+    if (a->now != base && (!set_speed(a, base, 0) || a->bad_news))
+        return;
+    a->c.owned = 0;                          /* 396 is what to come back to, whatever was found before */
+    if (m > M_RATED && !set_speed(a, m, 1))
+        return;
+    snprintf(a->message, sizeof a->message, "Starting %s...", app_program_name(p));
+    a->bad_news = 0, a->busy = 1;
+    a->hw->show(a);
+    a->busy = 0;
+    memset(&a->ran, 0, sizeof a->ran);
+    a->hw->fill(++a->seed);                  /* a megabyte that nobody should touch meanwhile */
+    const int ret = a->hw->run(p->path, &a->c, m, &a->ran);
+    app_look(a);
+    if (a->now > M_RATED)
+        clock_restore(&a->c, hw);
+    app_look(a);
+    a->hurt |= a->hw->wrong(a->seed) != 0;
+    if (a->hurt || a->now > M_RATED) {       /* no file is written, so the marker stays */
+        a->locked = a->bad_news = 1;
+        if (a->hurt)
+            snprintf(a->message, sizeof a->message, "Memory changed while %s ran. Press reset now and don't save anything.", app_program_name(p));
+        else
+            snprintf(a->message, sizeof a->message, "It is stuck at %u MHz. Press reset now and don't save anything.", M_MHZ(a->now));
+        return;
+    }
+    if (a->now < M_RATED && !app_blocked(a, M_RATED) && !set_speed(a, M_RATED, 0))    /* normal speed again */
+        return;
+    a->locked |= a->c.stuck;
+    a->trying = 0;
+    const int kept = m <= M_RATED || save_state(a);
+    if (ret != 0xDEAD)
+        note(a, H_RAN, m, a->now);
+    a->bad_news = 1;
+    if (ret == 0xDEAD)
+        snprintf(a->message, sizeof a->message, "%s couldn't be started.", app_program_name(p));
+    else if (a->ran.not_lowered)
+        snprintf(a->message, sizeof a->message, "%s ended. Going down to 396 MHz failed %u times while it ran, so check its files.", app_program_name(p), a->ran.not_lowered);
+    else if (a->ran.gave_up)
+        snprintf(a->message, sizeof a->message, "%s ended. It didn't stay at %u MHz: %s.", app_program_name(p), M_MHZ(m), WHY[a->ran.gave_up]);
+    else if (m > M_RATED && !a->ran.raised)
+        snprintf(a->message, sizeof a->message, "%s ended. It ran at 396 MHz: its start wasn't seen.", app_program_name(p));
+    else if (!kept)
+        snprintf(a->message, sizeof a->message, "%s ended, but Tempo couldn't save its notes. %u MHz will be blocked next time.", app_program_name(p), M_MHZ(m));
+    else {
+        snprintf(a->message, sizeof a->message, "%s ran at %u MHz. %u MHz again now.", app_program_name(p), M_MHZ(m), M_MHZ(a->now));
+        a->bad_news = 0;
+    }
+}
+
+static void programs_key(App *a, AppKey key)
+{
+    Program *const p = a->at < a->count ? &a->programs[a->at] : 0;
+    if (key == K_LEAVE || key == K_PROGRAMS) {
+        if (a->unsaved && !save_programs(a)) {
+            say(a, 1, "Tempo couldn't save the programs' speeds.");
+            a->unsaved = 0;              /* (said once; Esc again closes) */
+            return;
+        }
+        a->programs_open = 0, a->message[0] = 0;
+    } else if (key == K_UP && a->at > 0)
+        a->at--;
+    else if (key == K_DOWN && a->at + 1 < a->count)
+        a->at++;
+    else if (key == K_LEFT && p && p->m > M_USB)
+        p->m--, a->unsaved = 1;
+    else if (key == K_RIGHT && p && p->m < a->fastest)
+        p->m++, a->unsaved = 1;
+    else if (key == K_SET)
+        run_program(a);
+    if (key == K_UP || key == K_DOWN || key == K_LEFT || key == K_RIGHT)
+        a->message[0] = 0;
+}
+
+void app_key(App *a, AppKey key)
+{
+    if (key == K_LEAVE && !a->history_open && !a->programs_open)
+        a->leave = 1;
+    if (key == K_HISTORY)
+        a->history_open ^= 1;
+    else if (a->history_open) {
+        if (key != K_NONE)
+            a->history_open = 0;
+    } else if (key == K_PROGRAMS && !a->locked && !a->programs_open) {
+        if (!a->listed) {
+            say(a, 0, "Looking for programs...");
+            a->busy = 1, a->hw->show(a), a->busy = 0;
+            load_programs(a);
+            a->listed = 1;
+        }
+        a->programs_open = 1, a->message[0] = 0;
+    } else if (a->programs_open && key != K_ALLOW)
+        programs_key(a, key);
+    else if (key == K_LEFT && a->chosen > M_USB)
+        a->chosen--;
+    else if (key == K_RIGHT && a->chosen < M_RATED)
+        a->chosen++;
+    else if (key == K_SET)
+        set_speed(a, a->chosen, 0);
+    else if (key == K_ALLOW && a->blocked && !a->locked) {
+        const unsigned was = a->blocked;
+        a->blocked = 0;
+        if (!save_state(a)) {
+            a->blocked = was;
+            say(a, 1, "Tempo couldn't save that, so the speed stays blocked.");
+            return;
+        }
+        note(a, H_ALLOWED, 0, was);
+        snprintf(a->message, sizeof a->message, "All speeds up to %u MHz are allowed again.", M_MHZ(a->fastest));
+        a->bad_news = 0;
+    }
+}
