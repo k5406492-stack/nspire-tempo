@@ -127,9 +127,11 @@ static void draw_program(const App *a, uint16_t *p, int i, int y)
     char s[PATH_MAX_ + 8];
     if (here)
         paint_round(p, SIDE - 4, y, 300, ROW_H, 5, EDGE);
+    else if (i + 1 < a->count && i + 1 != a->at && g->used && !g[1].used)       /* those used last end here */
+        paint_box(p, SIDE + 4, y + ROW_H - 1, 284, 1, EDGE);
     snprintf(s, sizeof s, "%s", app_program_name(g));
     shorten(s, here ? &FONT_BOLD : &FONT_TEXT, left - SIDE - 4);
-    const int end = paint_text(p, here ? &FONT_BOLD : &FONT_TEXT, SIDE + 4, y, s, TEXT);
+    const int end = paint_text(p, here ? &FONT_BOLD : &FONT_TEXT, SIDE + 4, y, s, g->hidden ? FAINT : TEXT);
     if (twice(a, i)) {
         char where[PATH_MAX_];
         snprintf(where, sizeof where, "%s", g->path);
@@ -160,7 +162,7 @@ static void draw_programs(const App *a, uint16_t *p)
         snprintf(s, sizeof s, "%d of %d", a->at + 1, a->count);
         ending(p, &FONT_SMALL, PW - SIDE, 11, s, SOFT);
     } else
-        centred(p, &FONT_TEXT, PW / 2, 96, "No Ndless programs were found.", SOFT);
+        centred(p, &FONT_TEXT, PW / 2, 96, a->total ? "All programs are hidden." : "No Ndless programs were found.", SOFT);
     int top = a->at - ROWS / 2;
     if (top > a->count - ROWS) top = a->count - ROWS;
     if (top < 0) top = 0;
@@ -173,12 +175,47 @@ static void draw_programs(const App *a, uint16_t *p)
     }
     if (!a->message[0] && a->count) {
         paint_box(p, SIDE, 170, PW - 2 * SIDE, 1, EDGE);
-        paint_lines(p, &FONT_SMALL, SIDE, 180, PW - 2 * SIDE, a->fastest > M_RATED ? "Files are always read and saved at 396 MHz." :
+        paint_lines(p, &FONT_SMALL, SIDE, 180, PW - 2 * SIDE, a->count > ROWS ? "A letter goes to the next name that starts with it." :
+                    a->fastest > M_RATED ? "Files are always read and saved at 396 MHz." :
                     "To go above 396 MHz, run tempo_limit first.", SOFT);
     }
-    keys(p, a->locked || !a->count ? "Esc\nBack" : a->blocked ? LEFT_ARROW " " RIGHT_ARROW "\nSpeed\nEnter\nRun\nDel\nAllow\nEsc\nBack" :
-         LEFT_ARROW " " RIGHT_ARROW "\nSpeed\nEnter\nRun\nEsc\nBack");
+    keys(p, a->locked || !a->total ? "Esc\nBack" : !a->count ? "Menu\nMore\nEsc\nBack" :
+         a->blocked ? LEFT_ARROW " " RIGHT_ARROW "\nSpeed\nEnter\nRun\nDel\nAllow\nMenu\nMore" :
+         LEFT_ARROW " " RIGHT_ARROW "\nSpeed\nEnter\nRun\nMenu\nMore\nEsc\nBack");
     message(p, a->message, a->busy ? MARK_BUSY : a->bad_news ? MARK_BAD : MARK_GOOD);
+}
+
+/* ---- what can be done with one ---- */
+#define DOING_H 52
+static void draw_more(const App *a, uint16_t *p)
+{
+    char s[PATH_MAX_ + 40], name[PATH_MAX_ + 8];
+    Doing d[DOINGS];
+    const int n = app_doings(a, d);
+    const Program *const g = a->at < a->count ? &a->programs[a->at] : 0;
+    snprintf(s, sizeof s, "%s", g ? app_program_name(g) : "Programs");
+    shorten(s, &FONT_TITLE, PW - 2 * SIDE);
+    page(p, s);
+    for (int i = 0; i < n; i++) {
+        const int y = 36 + i * (DOING_H + 6), here = i == a->more_at;
+        const char *what = "", *why = s;
+        switch (d[i]) {
+        case DO_SHORTCUT:
+            app_shortcut_name(g, name, sizeof name);
+            shorten(name, &FONT_SMALL, 130);
+            what = "Make a shortcut";
+            snprintf(s, sizeof s, "%s starts it at %u MHz.", name, M_MHZ(g->m));
+            break;
+        case DO_HIDE: what = "Hide it", why = "It leaves this list. Nothing is deleted."; break;
+        case DO_UNHIDE: what = "Show it again", why = "It goes back among the others."; break;
+        case DO_SHOW_HIDDEN: what = "Show the hidden ones", why = "They come at the end of the list."; break;
+        case DO_LEAVE_OUT: what = "Leave out the hidden ones", why = "They stay hidden until you want them."; break;
+        }
+        paint_round(p, SIDE, y, PW - 2 * SIDE, DOING_H, 8, here ? EDGE : CARD);
+        paint_text(p, here ? &FONT_BOLD : &FONT_TEXT, SIDE + 14, y + 9, what, TEXT);
+        paint_text(p, &FONT_SMALL, SIDE + 14, y + 29, why, SOFT);
+    }
+    keys(p, "Enter\nChoose\nEsc\nBack");
 }
 
 /* ---- how the last program went ---- */
@@ -318,6 +355,8 @@ void app_draw(const App *a, uint16_t *p)
         draw_compare(a, p);
     else if (a->history_open)
         draw_history(a, p);
+    else if (a->programs_open && a->more_open)
+        draw_more(a, p);
     else if (a->programs_open)
         draw_programs(a, p);
     else

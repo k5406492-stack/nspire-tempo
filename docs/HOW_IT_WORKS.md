@@ -39,7 +39,17 @@ The OS's idling code saves the clock register and puts it back, so a speed stays
   first. It does this only with the Ndless whose handler it recognises.
 - The guard also counts the time at each speed, for the summary: the free timer for the fractions, the
   calculator's clock for whole seconds.
+- A shortcut can't change the speed: it only starts Tempo and names the program and the speed. So the
+  marker, the test, the limit and the blocked speeds count there as they do in Tempo.
 - For the moment of a change the main memory sleeps, so the screen shows its own memory.
+
+## Shortcuts
+
+Tempo holds a 5 KB program (`src/main_shortcut_nspire.c`), writes its own place, the program's and the
+speed into a copy of it, and reads that back (`src/shortcut.c`). It never writes over a file that isn't
+a shortcut, which it knows by its last 16 bytes. Started, that program calls Ndless's `nl_exec` for
+Tempo with the two as arguments. It does so by the function's address: a call through Ndless's handler
+would take one of the two places it has for calls inside calls, and the program needs both.
 
 ## The limit test
 

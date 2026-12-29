@@ -14,13 +14,26 @@
 #define PROGRAMS_MAX 60
 #define PATH_MAX_ 160
 #define ROWS 7                       /* programs on the screen */
+#define USED_KEPT 5                  /* of those started last, first in the list */
 #define APP_TESTS 5                  /* looks at memory and speed after each change */
 
-typedef enum { K_NONE, K_LEFT, K_RIGHT, K_SET, K_ALLOW, K_HISTORY, K_LEAVE, K_PROGRAMS, K_UP, K_DOWN, K_COMPARE } AppKey;
+typedef enum { K_NONE, K_LEFT, K_RIGHT, K_SET, K_ALLOW, K_HISTORY, K_LEAVE, K_PROGRAMS, K_UP, K_DOWN, K_COMPARE, K_MENU,
+               K_A = 100 /* and the other letters after it */ } AppKey;
 typedef enum { H_OK, H_FAILED, H_MEMORY, H_FROZE, H_ALLOWED, H_RAN, H_KINDS } HistoryKind;
 typedef struct { unsigned number, from, to, khz; HistoryKind kind; } HistoryLine;  /* from, to: MHz */
 
-typedef struct { char path[PATH_MAX_]; unsigned m; } Program;
+typedef struct {
+    char path[PATH_MAX_];
+    unsigned m;
+    unsigned char used;              /* 1: started last, 2: the one before...; 0: longer ago, or never */
+    unsigned char hidden;
+} Program;
+
+/* What can be done with a program, or with the list (the menu in the programs) */
+typedef enum { DO_SHORTCUT, DO_HIDE, DO_UNHIDE, DO_SHOW_HIDDEN, DO_LEAVE_OUT } Doing;
+#define DOINGS 3                     /* at most, at one time */
+
+typedef enum { SHORT_FAILED, SHORT_MADE, SHORT_TAKEN /* something else has that name */ } ShortcutMade;
 
 /* What the two speeds are compared with, and how often a second each was done, in thousandths */
 typedef enum { JOB_DRAW, JOB_COPY, JOBS } Job;
@@ -47,6 +60,8 @@ typedef struct {
     int (*known)(void);                      /* can programs be watched here (hw_guard_known)? */
     int (*run)(const char *path, Clock *c, unsigned m, GuardNotes *notes);   /* as hw_guard_run */
     void (*job)(Job j);
+    int (*there)(const char *path);          /* is it a program that can be started? */
+    ShortcutMade (*shortcut)(const char *at, const char *path, unsigned m);      /* write one */
 } AppHw;
 
 struct App {
@@ -65,7 +80,10 @@ struct App {
     HistoryLine history[HISTORY_KEPT];   /* oldest first */
     int lines;
     Program programs[PROGRAMS_MAX];
-    int count, at, listed, unsaved;
+    int total, count, at, listed, unsaved;       /* count: those in the list; the hidden ones are after them */
+    int show_hidden;                 /* then they are in the list too */
+    int more_open, more_at;          /* the menu */
+    int single;                      /* started by a shortcut, for one program */
     GuardNotes ran;                  /* the last program's */
     Summary sum;
     Compared compared;
@@ -76,9 +94,14 @@ void app_key(App *a, AppKey key);
 void app_look(App *a);               /* measure again (the speed may have changed) */
 /* All that tempo_396 does: normal speed, whatever it was. 1: it runs at 396 MHz now. */
 int app_fix(App *a);
+/* All that a shortcut does: this program at this speed. 1: it ran and all is well; else there is
+ * something to read in a->message. */
+int app_shortcut(App *a, const char *path, unsigned m);
+int app_doings(const App *a, Doing *d);              /* what the menu offers; how many */
+void app_shortcut_name(const Program *p, char *s, int size);         /* "terrane_456" */
 int app_blocked(const App *a, unsigned m);
 const char *app_program_name(const Program *p);      /* without its folder and .tns; one at a time */
 void app_draw(const App *a, uint16_t *picture);      /* screens.c */
-void app_draw_fix(const App *a, uint16_t *picture);  /* tempo_396's only one */
+void app_draw_fix(const App *a, uint16_t *picture);  /* the only one of tempo_396 and of a shortcut */
 void app_draw_sample(uint16_t *picture);             /* JOB_DRAW: always the same one */
 #endif

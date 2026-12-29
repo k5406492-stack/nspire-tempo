@@ -11,7 +11,6 @@
 #define EMU_CALLS 2u
 #define DEEP 8
 
-typedef int (*Exec)(const char *path, int argsn, char **args);
 extern void guard_swi(void), guard_back(void);
 extern void *guard_next, *guard_descriptor;
 uint32_t guard_c_before(uint32_t lr, uint32_t spsr, uint32_t arg0);
@@ -84,7 +83,7 @@ int hw_guard_known(void)
 
 /* Ndless's nl_exec by its address: called with swi it would take up one of the two places its
  * handler has for calls inside calls, and a program needs both. */
-static Exec exec_address(void)
+Exec hw_guard_exec(void)
 {
     const uint32_t *const h = hw_guard_handler();
     for (int i = 0; i < HANDLER_WORDS; i++)
@@ -100,7 +99,7 @@ int hw_guard_run(const char *path, Clock *c, unsigned m, GuardNotes *notes)
     *notes = (GuardNotes){0};
     if (!hw_guard_known())
         return 0xDEAD;
-    const Exec exec = exec_address();
+    const Exec exec = hw_guard_exec();
     if (m <= M_RATED)
         return exec(path, 0, 0);
     void *const was = vector();

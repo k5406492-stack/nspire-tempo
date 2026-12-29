@@ -1,6 +1,8 @@
 #include "app.h"
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
+#include <strings.h>
 #include "probe.h"
 
 /* ---- files ---- */
@@ -99,26 +101,66 @@ static unsigned load_fastest(const App *a)
     return clock_fastest(p);
 }
 
-/* "38 /games/terrane.tns": only those not at 396. A program that isn't there any more is forgotten. */
+static const char *name_in(const char *path)
+{
+    const char *const slash = strrchr(path, '/');
+    return slash ? slash + 1 : path;
+}
+
+/* The order of the list: those started last, the others by name, the hidden ones. */
+static int in_order(const void *x, const void *y)
+{
+    const Program *const p = x, *const q = y;
+    if (p->hidden != q->hidden)
+        return p->hidden - q->hidden;
+    if (p->used != q->used)
+        return !p->used ? 1 : !q->used ? -1 : p->used - q->used;
+    const int r = strcasecmp(name_in(p->path), name_in(q->path));
+    return r ? r : strcmp(p->path, q->path);
+}
+static void arrange(App *a)
+{
+    qsort(a->programs, (size_t)a->total, sizeof *a->programs, in_order);
+    unsigned char used = 0;
+    for (int i = 0; i < a->total; i++)       /* no gaps, whichever of them is gone or hidden */
+        if (a->programs[i].used)
+            a->programs[i].used = ++used;
+    if (!a->total || !a->programs[a->total - 1].hidden)
+        a->show_hidden = 0;                  /* there are none any more */
+    for (a->count = 0; a->count < a->total && (a->show_hidden || !a->programs[a->count].hidden); a->count++)
+        ;
+    if (a->at >= a->count)
+        a->at = a->count ? a->count - 1 : 0;
+}
+
+/* "38 /games/terrane.tns": the speed of those not at 396; "used" and "hidden" before a path (1.1 passes
+ * over those lines). A program that isn't there any more is forgotten. */
+#define PROGRAMS_BYTES (PROGRAMS_MAX * (2 * PATH_MAX_ + 14) + USED_KEPT * (PATH_MAX_ + 8) + 60)
 static int save_programs(App *a)
 {
-    static char buf[PROGRAMS_MAX * (PATH_MAX_ + 4) + 60];
+    static char buf[PROGRAMS_BYTES];
     Text t = {buf, sizeof buf, 0};
     if (!may_write(a))
         return 0;
     text_add(&t, "Tempo programs 1: speed / 12 MHz, program\n");
-    for (int i = 0; i < a->count; i++)
-        if (a->programs[i].m != M_RATED)
-            text_add(&t, "%u %s\n", a->programs[i].m, a->programs[i].path);
+    for (int i = 0; i < a->total; i++) {
+        const Program *const p = &a->programs[i];
+        if (p->m != M_RATED)
+            text_add(&t, "%u %s\n", p->m, p->path);
+        if (p->used || p->hidden)            /* (in the list's order, so the one started last comes first) */
+            text_add(&t, "%s %s\n", p->hidden ? "hidden" : "used", p->path);
+    }
     a->unsaved = !a->hw->store(PROGRAMS_FILE, buf, (int)t.len);
     return !a->unsaved;
 }
 
 static void load_programs(App *a)
 {
-    static char buf[PROGRAMS_MAX * (PATH_MAX_ + 4) + 60];
-    a->count = a->hw->list(a->programs, PROGRAMS_MAX);
-    for (int i = 0; i < a->count; i++)
+    static char buf[PROGRAMS_BYTES];
+    unsigned used = 0;
+    memset(a->programs, 0, sizeof a->programs);
+    a->total = a->hw->list(a->programs, PROGRAMS_MAX);
+    for (int i = 0; i < a->total; i++)
         a->programs[i].m = M_RATED;
     const int n = a->hw->load(PROGRAMS_FILE, buf, sizeof buf - 1);
     buf[n > 0 ? n : 0] = 0;
@@ -128,12 +170,45 @@ static void load_programs(App *a)
         next = s + strcspn(s, "\n");
         if (*next)
             *next++ = 0;
-        if (sscanf(s, "%2u /%n", &m, &at) != 1 || !at || m < M_USB || m > a->fastest)
+        const int is_used = !strncmp(s, "used /", 6), is_hidden = !strncmp(s, "hidden /", 8);
+        if (is_used)
+            at = 6;
+        else if (is_hidden)
+            at = 8;
+        else if (sscanf(s, "%2u /%n", &m, &at) != 1 || !at || m < M_USB || m > a->fastest)
             continue;
-        for (int i = 0; i < a->count; i++)
-            if (!strcmp(a->programs[i].path, s + at - 1))
-                a->programs[i].m = m;
+        for (int i = 0; i < a->total; i++) {
+            Program *const p = &a->programs[i];
+            if (strcmp(p->path, s + at - 1))
+                continue;
+            if (is_hidden)
+                p->hidden = 1, p->used = 0;
+            else if (!is_used)
+                p->m = m;
+            else if (!p->used && !p->hidden && used < USED_KEPT)
+                p->used = (unsigned char)++used;
+        }
     }
+    arrange(a);
+}
+
+/* The program chosen has just been started: first in the list from now on. */
+static void now_used(App *a)
+{
+    Program *const p = &a->programs[a->at];
+    const int was = p->used;
+    if (was == 1 || p->hidden)
+        return;
+    for (int i = 0; i < a->total; i++) {
+        Program *const q = &a->programs[i];
+        if (q->used && (!was || q->used < was) && ++q->used > USED_KEPT)
+            q->used = 0;
+    }
+    p->used = 1;
+    arrange(a);
+    a->at = 0;
+    if (!a->unsaved && !save_programs(a))
+        a->unsaved = 0;                      /* (only the order is lost: no reason to refuse anything later) */
 }
 
 /* ---- what happens ---- */
@@ -373,8 +448,7 @@ static void compare(App *a)
 const char *app_program_name(const Program *p)
 {
     static char s[PATH_MAX_];
-    const char *const slash = strrchr(p->path, '/');
-    snprintf(s, sizeof s, "%s", slash ? slash + 1 : p->path);
+    snprintf(s, sizeof s, "%s", name_in(p->path));
     char *const dot = strstr(s, ".tns");
     if (dot)
         *dot = 0;
@@ -394,7 +468,8 @@ static void run_program(App *a)
     const Program *const p = &a->programs[a->at];
     const unsigned m = p->m, base = m < M_RATED ? m : M_RATED;
     if (app_blocked(a, m)) {
-        snprintf(a->message, sizeof a->message, "%u MHz is blocked. Press Del to allow it again.", M_MHZ(m));
+        snprintf(a->message, sizeof a->message, a->single ? "%u MHz is blocked: it stopped the calculator. Open tempo to allow it." :
+                 "%u MHz is blocked. Press Del to allow it again.", M_MHZ(m));
         a->bad_news = 1;
         return;
     }
@@ -465,11 +540,150 @@ static void run_program(App *a)
             snprintf(a->message, sizeof a->message, "The calculator is at %u MHz now.", M_MHZ(a->now));
         a->bad_news = 0;
     }
+    if (ret != 0xDEAD && !a->single)
+        now_used(a);
+}
+
+int app_shortcut(App *a, const char *path, unsigned m)
+{
+    Program *const p = &a->programs[0];
+    a->single = 1;
+    if (a->locked)
+        return 0;                            /* (why is in the message already) */
+    *p = (Program){"", m, 0, 0};
+    snprintf(p->path, sizeof p->path, "%s", path);
+    a->total = a->count = 1, a->at = 0;
+    if (strlen(path) >= sizeof p->path || !a->hw->there(path)) {
+        snprintf(a->message, sizeof a->message, "%s isn't where it was. Open tempo and make a new shortcut.", app_program_name(p));
+        a->bad_news = 1;
+        return 0;
+    }
+    if (m < M_USB || m > a->fastest) {
+        snprintf(a->message, sizeof a->message, "This calculator isn't tested for %u MHz. Run tempo_limit first.", M_MHZ(m));
+        a->bad_news = 1;
+        return 0;
+    }
+    run_program(a);
+    a->summary_open = 0;
+    return !a->bad_news;
+}
+
+/* ---- the menu in the programs ---- */
+int app_doings(const App *a, Doing *d)
+{
+    int n = 0;
+    if (a->at < a->count) {
+        d[n++] = DO_SHORTCUT;
+        d[n++] = a->programs[a->at].hidden ? DO_UNHIDE : DO_HIDE;
+    }
+    if (a->total && a->programs[a->total - 1].hidden)
+        d[n++] = a->show_hidden ? DO_LEAVE_OUT : DO_SHOW_HIDDEN;
+    return n;
+}
+
+void app_shortcut_name(const Program *p, char *s, int size)
+{
+    snprintf(s, (size_t)size, "%s_%u", app_program_name(p), M_MHZ(p->m));
+}
+
+/* Beside the program, where it is easy to find. */
+static void make_shortcut(App *a)
+{
+    const Program *const p = &a->programs[a->at];
+    char name[PATH_MAX_ + 8], at[2 * PATH_MAX_ + 16];
+    app_shortcut_name(p, name, sizeof name);
+    a->bad_news = 1;
+    if (app_blocked(a, p->m)) {
+        snprintf(a->message, sizeof a->message, "%u MHz is blocked. Press Del to allow it again.", M_MHZ(p->m));
+        return;
+    }
+    if (snprintf(at, sizeof at, "%.*s%s.tns", (int)(name_in(p->path) - p->path), p->path, name) >= PATH_MAX_) {
+        say(a, 1, "The shortcut's name would be too long.");
+        return;
+    }
+    const ShortcutMade made = may_write(a) ? a->hw->shortcut(at, p->path, p->m) : SHORT_FAILED;
+    if (made == SHORT_TAKEN)
+        snprintf(a->message, sizeof a->message, "There is another %.120s already, so nothing was made.", name);
+    else if (made == SHORT_FAILED)
+        snprintf(a->message, sizeof a->message, "The shortcut couldn't be saved.");
+    else {
+        snprintf(a->message, sizeof a->message, "Made %.110s, in the same folder. Open it to start at %u MHz.", name, M_MHZ(p->m));
+        a->bad_news = 0;
+    }
+}
+
+static void menu_key(App *a, AppKey key)
+{
+    Doing d[DOINGS];
+    const int n = app_doings(a, d);
+    if (key == K_UP && a->more_at > 0)
+        a->more_at--;
+    else if (key == K_DOWN && a->more_at + 1 < n)
+        a->more_at++;
+    else if (key == K_LEAVE || key == K_MENU)
+        a->more_open = 0;
+    else if (key == K_SET && a->more_at < n) {
+        a->more_open = 0;
+        Program *const p = &a->programs[a->at];
+        switch (d[a->more_at]) {
+        case DO_SHORTCUT:
+            make_shortcut(a);
+            break;
+        case DO_HIDE:                        /* the cursor stays where it is, on the next one */
+            p->hidden = 1;
+            p->used = 0, a->unsaved = 1;
+            snprintf(a->message, sizeof a->message, "%s is hidden. Nothing was deleted.", app_program_name(p));
+            a->bad_news = 0;
+            arrange(a);
+            break;
+        case DO_UNHIDE: {
+            char path[PATH_MAX_];
+            p->hidden = 0, a->unsaved = 1;
+            memcpy(path, p->path, sizeof path);
+            arrange(a);
+            for (int i = 0; i < a->count; i++)
+                if (!strcmp(a->programs[i].path, path))
+                    a->at = i;
+            break;
+        }
+        case DO_SHOW_HIDDEN:
+        case DO_LEAVE_OUT:
+            a->show_hidden ^= 1;
+            arrange(a);
+            if (a->show_hidden)              /* to the first of them */
+                for (a->at = 0; !a->programs[a->at].hidden; a->at++)
+                    ;
+            break;
+        }
+    }
+}
+
+/* To the next program that begins with that letter, and round again. */
+static void to_letter(App *a, char c)
+{
+    for (int i = 1; i <= a->count; i++) {
+        const int k = (a->at + i) % a->count;
+        if ((name_in(a->programs[k].path)[0] | 32) == c) {
+            a->at = k;
+            return;
+        }
+    }
 }
 
 static void programs_key(App *a, AppKey key)
 {
     Program *const p = a->at < a->count ? &a->programs[a->at] : 0;
+    if (a->more_open) {
+        menu_key(a, key);
+        return;
+    }
+    if (key == K_MENU) {
+        a->more_open = a->total > 0;
+        a->more_at = 0, a->message[0] = 0;
+        return;
+    }
+    if (key >= K_A)
+        to_letter(a, (char)('a' + key - K_A));
     if (key == K_LEAVE || key == K_PROGRAMS) {
         if (a->unsaved && !save_programs(a)) {
             say(a, 1, "Tempo couldn't save the programs' speeds.");
@@ -487,12 +701,16 @@ static void programs_key(App *a, AppKey key)
         p->m++, a->unsaved = 1;
     else if (key == K_SET)
         run_program(a);
-    if (key == K_UP || key == K_DOWN || key == K_LEFT || key == K_RIGHT)
+    if (key == K_UP || key == K_DOWN || key == K_LEFT || key == K_RIGHT || key >= K_A)
         a->message[0] = 0;
 }
 
 void app_key(App *a, AppKey key)
 {
+    if (key >= K_A && (!a->programs_open || a->history_open)) {          /* letters are names' only in the programs */
+        const char c = (char)('a' + key - K_A);
+        key = c == 'p' ? K_PROGRAMS : c == 'h' ? K_HISTORY : c == 'c' ? K_COMPARE : K_NONE;
+    }
     if (a->summary_open || (a->compare_open && key != K_SET && key != K_COMPARE)) {
         if (key != K_NONE) {                 /* back to where it was opened */
             a->summary_open = a->compare_open = 0;
@@ -521,7 +739,7 @@ void app_key(App *a, AppKey key)
             a->listed = 1;
         }
         a->programs_open = 1, a->message[0] = 0;
-    } else if (a->programs_open && key != K_ALLOW)
+    } else if (a->programs_open && (key != K_ALLOW || a->more_open))
         programs_key(a, key);
     else if (key == K_LEFT && a->chosen > M_USB)
         a->chosen--;

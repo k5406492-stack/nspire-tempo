@@ -24,6 +24,7 @@ other OS version Tempo shows the speed and changes nothing. It isn't for the old
 - **One press.** `tempo_396` sets 396 MHz, says so and closes: open it after plugging in.
 - **It measures.** The number on the dial is timed, not read from a setting.
   It can also show what 396 MHz gives you over 288, by doing the same work at both.
+- **Shortcuts.** A small file beside a program that starts it at the speed you chose, in one press.
 - **It tells how a program went:** how long it ran, how much of that at the speed you chose.
 - **It remembers what went wrong.** A speed that stops the calculator is blocked the next time.
 
@@ -54,9 +55,23 @@ Up to 396 MHz is what the calculator does by itself. **Above that is overclockin
 **Speed:** left and right choose, Enter sets. The dial shows the speed now, the dot the one you chose.
 
 **Programs** (P): up and down choose a program, left and right its speed, Enter runs it. Tempo has to
-start the program for its speed to count. It lists every Ndless program it finds, up to 60. When the
-program ends, Tempo shows how long it ran, and for a speed above 396 how much of the time it had that
+start the program for its speed to count. It lists every Ndless program it finds, up to 60: the five
+you started last come first, then the others by name. A letter goes to the next name that starts with
+it. When the program ends, Tempo shows how long it ran, and for a speed above 396 how much of the time it had that
 speed and how often it went down to 396 for files.
+
+**Shortcuts and hiding** (Menu, in the programs):
+
+- **Make a shortcut** writes a file such as `terrane_456` in the program's own folder. Open that file and
+  the program runs at 456 MHz; when it ends, 396 is back and you are in the documents again. Only if
+  something went wrong is there a message to read. The speed of a shortcut stays what it was when you made
+  it: for another speed, make another one. A program started that way doesn't move up in the list. The
+  file is 5 KB, and you can delete or move it like any document.
+- **Hide it** takes a program off the list. Nothing is deleted. **Show the hidden ones** brings them back
+  into view, and there each can be shown again.
+
+A shortcut needs Tempo and the program where they were when it was made. If you move one of them, make
+the shortcut again.
 
 **Compare** (C): draws the same picture and copies the same memory for half a second each, at 288 and at
 396 MHz, and shows both. Afterwards the speed is what it was.
@@ -89,6 +104,9 @@ scenes from Terrane, and compares everything with the answers from 396 MHz.
 | the OS's clock code is not one we know | Another OS version. Tempo can't change the speed there. |
 | This Ndless isn't the one Tempo knows | Speeds can be set, but Tempo can't run programs. |
 | ... is blocked | The calculator stopped or made a mistake at that speed. Del allows it again. |
+| ... isn't where it was | The program was moved, renamed or deleted since the shortcut was made. Make a new one. |
+| Tempo isn't where it was when this shortcut was made | The same for Tempo itself. |
+| This calculator isn't tested for ... | A shortcut faster than the limit test allows here. Run `tempo_limit`. |
 | Memory changed, or it is stuck | Press the reset button and save nothing first. |
 
 A program that Tempo runs keeps 396 MHz while it reads or writes files, so saving takes a little longer.

@@ -9,6 +9,8 @@
 #include <os.h>
 #ifndef TEMPO_FIX
 #include <dirent.h>
+#include "shortcut.h"
+#include "shortcut_data.h"
 #endif
 #include <libndls.h>
 #include <stdio.h>
@@ -25,7 +27,7 @@
 #define IDLE_LEAVE 180u                  /* seconds without a key: leave, for the battery */
 
 static uint16_t picture[PW * PH];
-static char folder[256], check[4096 * 4];
+static char folder[256], check[4096 * 6];
 static App app;
 #ifndef TEMPO_FIX
 static const char *self;
@@ -76,7 +78,7 @@ static void show(const App *a)
 #ifdef TEMPO_FIX
     app_draw_fix(a, picture);
 #else
-    app_draw(a, picture);
+    (a->single ? app_draw_fix : app_draw)(a, picture);
 #endif
 #ifdef TEMPO_SCRIPT
     const uint32_t took = ticks_since(&HW_READ, t0);
@@ -90,16 +92,46 @@ static void show(const App *a)
 /* ---- the programs in the calculator ---- */
 #define FOLDERS_DEEP 6
 
-/* Does it begin as Ndless's programs do? Reads its first four bytes. */
-static int is_program(const char *at)
+typedef enum { NO_FILE, NO_PROGRAM, PROGRAM, A_SHORTCUT } What;
+/* Does it begin as Ndless's programs do, and end as our shortcuts do? Reads only those few bytes. */
+static What what_is(const char *at)
 {
-    char mark[4] = {0};
+    char mark[4] = {0}, end[sizeof SHORTCUT_END] = {0};
     FILE *f = fopen(at, "rb");
     if (!f)
-        return 0;
-    const size_t n = fread(mark, 1, sizeof mark, f);
+        return NO_FILE;
+    What w = NO_PROGRAM;
+    if (fread(mark, 1, sizeof mark, f) == sizeof mark && (!memcmp(mark, "PRG", 4) || !memcmp(mark, "Zehn", 4) || !memcmp(mark, "bFLT", 4))) {
+        const int len = (int)sizeof end - 1;
+        w = !fseek(f, -len, SEEK_END) && (int)fread(end, 1, (size_t)len, f) == len && !memcmp(end, SHORTCUT_END, (size_t)len) ? A_SHORTCUT : PROGRAM;
+    }
     fclose(f);
-    return n == 4 && (!memcmp(mark, "PRG", 4) || !memcmp(mark, "Zehn", 4) || !memcmp(mark, "bFLT", 4));
+    return w;
+}
+static int there(const char *at) { return what_is(at) == PROGRAM; }
+
+/* Never over a file that isn't a shortcut. What was written is read back. */
+static ShortcutMade shortcut(const char *at, const char *path, unsigned m)
+{
+    static uint8_t file[sizeof SHORTCUT_FILE], back[sizeof SHORTCUT_FILE + 1];
+    struct stat s;
+    memcpy(file, SHORTCUT_FILE, sizeof file);
+    if (!shortcut_fill(file, sizeof file, self, path, m))
+        return SHORT_FAILED;
+    if (!stat(at, &s) && what_is(at) != A_SHORTCUT)
+        return SHORT_TAKEN;
+    FILE *f = fopen(at, "wb");
+    if (!f)
+        return SHORT_FAILED;
+    int ok = fwrite(file, 1, sizeof file, f) == sizeof file;
+    ok &= !fclose(f);
+    f = ok ? fopen(at, "rb") : 0;
+    ok = f && fread(back, 1, sizeof back, f) == sizeof file && !memcmp(back, file, sizeof file);
+    if (f)
+        fclose(f);
+    if (!ok)
+        remove(at);                          /* half of one */
+    return ok ? SHORT_MADE : SHORT_FAILED;
 }
 
 /* Ndless's own folder is never looked into, and its resources never opened wherever they are. */
@@ -120,24 +152,13 @@ static int list_in(const char *in, int deep, Program *p, int n, int max)
         if (S_ISDIR(s.st_mode)) {
             if (deep < FOLDERS_DEEP)
                 n = list_in(at, deep + 1, p, n, max);
-        } else if (dot && !strcmp(dot, ".tns") && strcmp(at, self) && strncmp(name, "tempo", 5) && is_program(at))
+        } else if (dot && !strcmp(dot, ".tns") && strcmp(at, self) && strncmp(name, "tempo", 5) && what_is(at) == PROGRAM)
             memcpy(p[n++].path, at, sizeof at);
     }
     closedir(d);
     return n;
 }
-static int by_name(const void *a, const void *b)
-{
-    const char *const x = ((const Program *)a)->path, *const y = ((const Program *)b)->path;
-    const int r = strcasecmp(strrchr(x, '/'), strrchr(y, '/'));
-    return r ? r : strcmp(x, y);
-}
-static int list(Program *p, int max)
-{
-    const int n = list_in(get_documents_dir(), 0, p, 0, max);
-    qsort(p, (size_t)n, sizeof *p, by_name);
-    return n;
-}
+static int list(Program *p, int max) { return list_in(get_documents_dir(), 0, p, 0, max); }
 
 static int run(const char *what, Clock *c, unsigned m, GuardNotes *notes)
 {
@@ -209,10 +230,11 @@ static unsigned memory_left(void)        /* KB, in pieces of 64 */
 
 static AppKey next_key(void)
 {
-    static const char LETTERS[] = "?lrsahxoudc";         /* in AppKey's order */
+    static const char LETTERS[] = "?lrsahxoudcn";        /* in AppKey's order; n: the menu */
     const GuardNotes *const g = &app.ran;
     if (app.programs_open && app.at < app.count)
-        text_add(&out, "  program %d of %d, x%u of at most x%u: %s\n", app.at + 1, app.count, app.programs[app.at].m, app.fastest, app.programs[app.at].path);
+        text_add(&out, "  program %d of %d (%d), x%u of at most x%u, used %u, hidden %u, menu %d at %d: %s\n", app.at + 1, app.count, app.total, app.programs[app.at].m,
+                 app.fastest, app.programs[app.at].used, app.programs[app.at].hidden, app.more_open, app.more_at, app.programs[app.at].path);
     if (app.summary_open)
         text_add(&out, "  summary: x%u for %u s, x%u at the end, %d%% of the time, %u times down; %u and %u counts, moved %d\n", app.sum.m, app.sum.seconds,
                  app.sum.end_m, app.sum.percent, app.sum.downs, (unsigned)g->fast, (unsigned)g->slow, g->moved);
@@ -245,6 +267,10 @@ static AppKey next_key(void)
             at += n + (script[at + n] != 0);
             continue;
         }
+        if (c == '/' && script[at] >= 'a' && script[at] <= 'z') {          /* /t: the letter T */
+            text_add(&out, "letter %c\n", script[at]);
+            return (AppKey)(K_A + script[at++] - 'a');
+        }
         const char *k = strchr(LETTERS, c);
         if (c == '\n' || c == '\r')
             continue;
@@ -271,7 +297,7 @@ static AppKey next_key(void)
 #define test_or(a, b) b
 #endif
 
-#ifdef TEMPO_FIX
+#ifndef TEMPO_SCRIPT
 #define SHOWN 3u                         /* seconds; with something to read, READ, or until a key */
 #define READ 60u
 static void leave_soon(uint32_t seconds)
@@ -285,20 +311,28 @@ static void leave_soon(uint32_t seconds)
         wait_ms(20);
     }
 }
-#elif !defined TEMPO_SCRIPT
+#endif
+#if !defined TEMPO_SCRIPT && !defined TEMPO_FIX
 static AppKey next_key(void)
 {
     static const struct { const t_key *key; AppKey is; int repeats; } KEYS[] = {
         {&KEY_NSPIRE_LEFT, K_LEFT, 1}, {&KEY_NSPIRE_4, K_LEFT, 1}, {&KEY_NSPIRE_RIGHT, K_RIGHT, 1}, {&KEY_NSPIRE_6, K_RIGHT, 1},
         {&KEY_NSPIRE_ENTER, K_SET, 0}, {&KEY_NSPIRE_CLICK, K_SET, 0}, {&KEY_NSPIRE_DEL, K_ALLOW, 0},
-        {&KEY_NSPIRE_H, K_HISTORY, 0}, {&KEY_NSPIRE_C, K_COMPARE, 0}, {&KEY_NSPIRE_P, K_PROGRAMS, 0}, {&KEY_NSPIRE_UP, K_UP, 1}, {&KEY_NSPIRE_8, K_UP, 1},
+        {&KEY_NSPIRE_MENU, K_MENU, 0}, {&KEY_NSPIRE_UP, K_UP, 1}, {&KEY_NSPIRE_8, K_UP, 1},
         {&KEY_NSPIRE_DOWN, K_DOWN, 1}, {&KEY_NSPIRE_2, K_DOWN, 1}, {&KEY_NSPIRE_ESC, K_LEAVE, 0}};
+    static const t_key *const LETTERS[26] = {
+        &KEY_NSPIRE_A, &KEY_NSPIRE_B, &KEY_NSPIRE_C, &KEY_NSPIRE_D, &KEY_NSPIRE_E, &KEY_NSPIRE_F, &KEY_NSPIRE_G, &KEY_NSPIRE_H, &KEY_NSPIRE_I,
+        &KEY_NSPIRE_J, &KEY_NSPIRE_K, &KEY_NSPIRE_L, &KEY_NSPIRE_M, &KEY_NSPIRE_N, &KEY_NSPIRE_O, &KEY_NSPIRE_P, &KEY_NSPIRE_Q, &KEY_NSPIRE_R,
+        &KEY_NSPIRE_S, &KEY_NSPIRE_T, &KEY_NSPIRE_U, &KEY_NSPIRE_V, &KEY_NSPIRE_W, &KEY_NSPIRE_X, &KEY_NSPIRE_Y, &KEY_NSPIRE_Z};
     static int held = 1, count;          /* held at the start: the Enter that opened Tempo */
     AppKey k = K_NONE;
     int repeats = 0;
     for (unsigned i = 0; i < sizeof KEYS / sizeof *KEYS && !k; i++)
         if ((isKeyPressed)(KEYS[i].key))
             k = KEYS[i].is, repeats = KEYS[i].repeats;
+    for (int i = 0; i < 26 && !k; i++)
+        if ((isKeyPressed)(LETTERS[i]))
+            k = (AppKey)(K_A + i);
     if (!k) {
         held = 0;
         return K_NONE;
@@ -316,20 +350,20 @@ int main(int argc, char **argv)
     static const AppHw HW = {&HW_SWITCH, test_or(test_fill, hw_pattern_fill), test_or(test_wrong, hw_pattern_wrong),
                              load, store, show,
 #ifdef TEMPO_FIX
-                             0, 0, 0, 0};    /* (only programs and the comparison need these) */
+                             0, 0, 0, 0, 0, 0};      /* (only programs and the comparison need these) */
 #else
-                             list, hw_guard_known, run, job};
+                             list, hw_guard_known, run, job, there, shortcut};
 #endif
     if (argc < 1 || !argv[0])
         return 0;
 #ifndef TEMPO_FIX
     self = argv[0];
+    const int single = argc == 4 && !strcmp(argv[1], SHORTCUT_WORD);
 #endif
     const char *slash = strrchr(argv[0], '/');
     snprintf(folder, sizeof folder, "%.*s", slash ? (int)(slash - argv[0] + 1) : 0, argv[0]);
 #ifdef TEMPO_SCRIPT
-    const int n = load("tempo_script.txt.tns", script, sizeof script - 1);
-    if (n <= 0)
+    if (load("tempo_script.txt.tns", script, sizeof script - 1) <= 0 && !single)
         return 0;
     text_add(&out, "Tempo self-test: %s\n", script);
     const uint32_t *const h = hw_guard_handler();
@@ -359,6 +393,19 @@ int main(int argc, char **argv)
     show(&app);
     leave_soon(good ? SHOWN : READ);
 #else
+    if (single) {                            /* away at once when the program has ended, unless there is something to read */
+        const int good = app_shortcut(&app, argv[2], (unsigned)atoi(argv[3]));
+        show(&app);
+        app.leave = 1;
+#ifdef TEMPO_SCRIPT
+        text_add(&out, "shortcut: %s at x%s: %s\n", argv[2], argv[3], good ? "good" : "NOT GOOD");
+        script[at = 0] = 0;
+        next_key();
+#else
+        if (!good)
+            leave_soon(READ);
+#endif
+    }
     uint32_t looked = ticks_now(&HW_READ), idle = 0;
     while (!app.leave && idle < IDLE_LEAVE) {
         const AppKey k = next_key();

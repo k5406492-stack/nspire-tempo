@@ -33,7 +33,7 @@ if "--limit" in sys.argv:
         ALLOWED.setdefault(name.strip().split(".")[0], "Terrane's: a number, not an address (check_stress.sh)")
     ALLOWED["stress_init"] = "part of an instruction it makes (check_stress.sh)"
 if "--app" in sys.argv:
-    ALLOWED.update(dict.fromkeys(["app_key", "app_look", "app_start", "judge", "set_speed"], "reads the clock register"))
+    ALLOWED.update(dict.fromkeys(["app_key", "app_look", "app_start", "judge", "set_speed", "menu_key", "make_shortcut"], "reads the clock register"))
     ALLOWED.update(dict.fromkeys(["isKeyPressed", "any_key_pressed"], "Ndless: reads the keyboard"))
     ALLOWED.update(dict.fromkeys(["lcd_init", "lcd_blit", "_ZL26lcd_blit_320x240_320x240_4Pv", "_ZL26lcd_blit_320x240_320x240_8Pv",
                                   "_ZL28lcd_blit_320x240_320x240_565Pv"], "Ndless: the screen, as every game does"))
@@ -42,7 +42,7 @@ if "--app" in sys.argv and "--limit" not in sys.argv:
     ALLOWED["count_time"] = "reads the calculator's clock"
     ALLOWED["guard_begin"] = "reads the screen's address"
     ALLOWED["move_to"] = "the screen to its own memory for a change, and back (tests/test_guard.c)"
-SEEN = "clock_place" if "--trial" in sys.argv else "probe_run"
+SEEN = "clock_place" if "--trial" in sys.argv else "initialise_monitor_handles" if "--shortcut" in sys.argv else "probe_run"
 fn, found, bad = "?", {}, 0
 for line in open(sys.argv[1]):
     m = re.match(r"[0-9a-f]+ <(.+)>:", line)

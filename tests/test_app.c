@@ -6,6 +6,7 @@
 #include "../sim/arm.h"
 #include "../src/app.h"
 #include "../src/paint.h"
+#include "../src/shortcut.h"
 
 static unsigned checks, failed;
 #define CHECK(c, ...) do { checks++; if (!(c)) { failed++; \
@@ -97,14 +98,30 @@ static void job(Job j)
     if (j == JOB_COPY) sim.ns += 1000000;
     if (unplug_at && !--unplug_at) sim.real_m = 24, sim.pll = PLL_WITH_M(sim.pll, 24), sim.t74 = T74_USB;
 }
-static const AppHw HW = {&SIM_ARM_HW, fill, wrong, load, store, show, list, is_known, run, job};
+/* shortcuts: what was written last, and what is in its way */
+static struct { char at[2 * PATH_MAX_], path[PATH_MAX_]; unsigned m; int n; } made;
+static int gone;
+static ShortcutMade way;
+static int there(const char *path) { (void)path; called(); return !gone; }
+static ShortcutMade shortcut(const char *at, const char *path, unsigned m)
+{
+    called();
+    if (way == SHORT_MADE) {
+        fast_writes += sim.real_m > M_RATED;
+        snprintf(made.at, sizeof made.at, "%s", at), snprintf(made.path, sizeof made.path, "%s", path);
+        made.m = m, made.n++;
+    }
+    return way;
+}
+static const AppHw HW = {&SIM_ARM_HW, fill, wrong, load, store, show, list, is_known, run, job, there, shortcut};
 static void start_program(App *a) { app_key(a, K_SET); if (a->summary_open) app_key(a, K_LEAVE); }
 
 static void fresh(unsigned m)
 {
     memset(files, 0, sizeof files);
     sim_reset(m);
-    cut = -1, freeze_at = calls = hurt_at = fills = shows = fast_writes = runs = 0, writable = known = 1, how = RUN_WELL, present = 4, play_s = 1, unplug_at = 0;
+    cut = -1, freeze_at = calls = hurt_at = fills = shows = fast_writes = runs = 0, writable = known = 1, how = RUN_WELL, present = 4, play_s = 1, unplug_at = 0, gone = 0, way = SHORT_MADE;
+    memset(&made, 0, sizeof made);
     memset(jobs_at, 0, sizeof jobs_at);
 }
 /* what the simulator objected to, or 0; "frozen" if the made-up freeze came */
@@ -261,7 +278,8 @@ static void t_files(void)
 }
 
 #define LIMIT(p, f) ({ char b_[80]; store(LIMIT_FILE, b_, snprintf(b_, sizeof b_, "Tempo limit 1\ntrying 0\npassed %d\nfailed %d\nend\n", p, f)); })
-static void ready(unsigned m) { fresh(m); LIMIT(40, 41); app_start(&a, &HW); app_key(&a, K_PROGRAMS); app_key(&a, K_DOWN); app_key(&a, K_DOWN); }
+static void ready(unsigned m) { fresh(m); LIMIT(40, 41); app_start(&a, &HW); app_key(&a, K_PROGRAMS); while (strcmp(a.programs[a.at].path, "/games/terrane.tns")) app_key(&a, K_DOWN); }
+static unsigned speed_of(char c) { for (int i = 0; i < a.total; i++) if (strrchr(a.programs[i].path, '/')[1] == c) return a.programs[i].m; return 0; }
 static void to(unsigned m) { while (a.programs[a.at].m < m) app_key(&a, K_RIGHT); while (a.programs[a.at].m > m) app_key(&a, K_LEFT); }
 
 static void t_programs(void)
@@ -275,11 +293,11 @@ static void t_programs(void)
     ready(33); app_key(&a, K_LEAVE); for (int i = 0; i < 20; i++) app_key(&a, K_RIGHT);
     CHECK(a.chosen == 33 && !a.leave && !a.programs_open, "the slider stays at 396 at most");
     /* choosing, and keeping what was chosen */
-    ready(33); CHECK(a.programs_open && a.count == 4 && a.at == 2, "open"); app_key(&a, K_DOWN); app_key(&a, K_DOWN); CHECK(a.at == 3, "the last");
-    app_key(&a, K_UP); to(24); app_key(&a, K_LEFT); CHECK(a.programs[2].m == 24, "not below 288"); for (int i = 0; i < 30; i++) app_key(&a, K_RIGHT); CHECK(a.programs[2].m == 38, "not above 456");
+    ready(33); CHECK(a.programs_open && a.count == 4 && a.at == 3, "open"); app_key(&a, K_DOWN); app_key(&a, K_DOWN); CHECK(a.at == 3, "the last");
+    to(24); app_key(&a, K_LEFT); CHECK(speed_of('t') == 24, "not below 288"); for (int i = 0; i < 30; i++) app_key(&a, K_RIGHT); CHECK(speed_of('t') == 38, "not above 456");
     app_key(&a, K_UP); to(30); app_key(&a, K_LEAVE); CHECK(!a.programs_open && !a.leave && !sim.writes, "Esc goes back");
-    restart(33); CHECK(!a.listed, "not looked for until asked"); app_key(&a, K_PROGRAMS); CHECK(a.programs[2].m == 38 && a.programs[1].m == 30 && a.programs[0].m == 33 && a.programs[3].m == 33, "remembered: %s", text(find(PROGRAMS_FILE)));
-    LIMIT(37, 38); restart(33); app_key(&a, K_PROGRAMS); CHECK(a.programs[2].m == 33 && a.programs[1].m == 30, "too fast for a lower limit: 396");
+    restart(33); CHECK(!a.listed, "not looked for until asked"); app_key(&a, K_PROGRAMS); CHECK(speed_of('t') == 38 && speed_of('m') == 30 && speed_of('f') == 33 && speed_of('a') == 33, "remembered: %s", text(find(PROGRAMS_FILE)));
+    LIMIT(37, 38); restart(33); app_key(&a, K_PROGRAMS); CHECK(speed_of('t') == 33 && speed_of('m') == 30, "too fast for a lower limit: 396");
     /* every speed, from every speed found */
     for (unsigned from = 24; from <= 33; from += 3)
         for (unsigned m = 24; m <= 38; m++) {
@@ -447,6 +465,166 @@ static void t_fix(void)
     }
 }
 
+/* the list's order, letters, hiding */
+static char *order(void)
+{
+    static char s[400];
+    int n = 0;
+    s[0] = 0;
+    for (int i = 0; i < a.count; i++) n += snprintf(s + n, sizeof s - (size_t)n, "%c%s%d ", strrchr(a.programs[i].path, '/')[1], a.programs[i].hidden ? "-" : "", a.programs[i].used);
+    return s;
+}
+#define ORDER(want) CHECK(!strcmp(order(), want), "%s, not %s", order(), want)
+static void go(char c) { for (a.at = 0; strrchr(a.programs[a.at].path, '/')[1] != c; a.at++) ; }
+static void again(void) { restart(33); app_key(&a, K_PROGRAMS); }
+static void choose(int i) { app_key(&a, K_MENU); while (i--) app_key(&a, K_DOWN); app_key(&a, K_SET); }
+static void t_list(void)
+{
+    ready(33); ORDER("a0 f0 m0 t0 ");
+    go('t'); start_program(&a); ORDER("t1 a0 f0 m0 "); CHECK(a.at == 0, "the cursor goes with it");
+    go('f'); start_program(&a); ORDER("f1 t2 a0 m0 ");
+    go('t'); start_program(&a); ORDER("t1 f2 a0 m0 ");
+    start_program(&a); ORDER("t1 f2 a0 m0 ");
+    again(); ORDER("t1 f2 a0 m0 "); CHECK(a.programs[0].m == 33, "speeds are as they were");
+    how = RUN_DEAD; go('m'); app_key(&a, K_SET); ORDER("t1 f2 a0 m0 "); how = RUN_WELL;
+    writable = 0; go('m'); start_program(&a); ORDER("m1 t2 f3 a0 "); start_program(&a); CHECK(runs == 7, "not being able to save the order stops nothing: %d, %s", runs, a.message); writable = 1;
+    go('a'); start_program(&a); to(30); go('m'); to(36); app_key(&a, K_LEAVE); again(); ORDER("a1 m2 t3 f4 "); CHECK(a.programs[0].m == 30 && a.programs[1].m == 36 && a.programs[2].m == 33, "with its speeds");
+    /* letters: on to the next with that letter, and round */
+    app_key(&a, K_A + 't' - 'a'); CHECK(a.at == 2, "t"); app_key(&a, K_A + 't' - 'a'); CHECK(a.at == 2, "only one"); app_key(&a, K_A); CHECK(a.at == 0, "round to a");
+    app_key(&a, K_A + 'q' - 'a'); CHECK(a.at == 0 && a.programs_open, "none with q");
+    app_key(&a, K_A + 'p' - 'a'); app_key(&a, K_A + 'h' - 'a'); app_key(&a, K_A + 'c' - 'a'); CHECK(a.programs_open && !a.history_open && !a.compare_open, "p, h and c are letters here");
+    snprintf(a.programs[1].path, sizeof a.programs[1].path, "/x/Tetris.tns"); a.at = 0; app_key(&a, K_A + 't' - 'a'); CHECK(a.at == 1, "capitals too"); app_key(&a, K_A + 't' - 'a'); CHECK(a.at == 2, "the next t"); app_key(&a, K_A + 't' - 'a'); CHECK(a.at == 1, "round");
+    fresh(33); app_start(&a, &HW); app_key(&a, K_A + 'h' - 'a'); CHECK(a.history_open, "h"); app_key(&a, K_A + 'z' - 'a'); CHECK(a.history_open, "z is nothing"); app_key(&a, K_A + 'h' - 'a'); CHECK(!a.history_open, "h again");
+    app_key(&a, K_A + 'c' - 'a'); CHECK(a.compare_open, "c"); app_key(&a, K_LEAVE); app_key(&a, K_A + 'p' - 'a'); CHECK(a.programs_open, "p");
+    /* six in a row: the first of them is no longer among the last five */
+    fresh(33); present = 4; app_start(&a, &HW); app_key(&a, K_PROGRAMS);
+    for (int i = 4; i < 9; i++) a.programs[i] = (Program){"", 33, 0, 0}, snprintf(a.programs[i].path, sizeof a.programs[i].path, "/%c.tns", 'p' + i - 4);
+    a.total = a.count = 9;
+    for (const char *c = "tpqrsm"; *c; c++) { go(*c); start_program(&a); }
+    ORDER("m1 s2 r3 q4 p5 a0 f0 t0 t0 ");
+    /* hiding */
+    ready(33); go('f'); start_program(&a); go('t'); start_program(&a); ORDER("t1 f2 a0 m0 ");
+    choose(1); ORDER("f1 a0 m0 "); CHECK(a.at == 0 && a.total == 4 && a.unsaved && !a.more_open && !a.bad_news && strstr(a.message, "terrane"), "%s", a.message);
+    app_key(&a, K_LEAVE); again(); ORDER("f1 a0 m0 ");
+    choose(2); ORDER("f1 a0 m0 t-0 "); CHECK(a.at == 3 && a.show_hidden, "shown, and there");
+    start_program(&a); ORDER("f1 a0 m0 t-0 "); CHECK(a.at == 3 && !strcmp(ran_path, "/games/terrane.tns"), "a hidden one runs and stays hidden");
+    choose(1); ORDER("f1 a0 m0 t0 "); CHECK(a.at == 3 && !a.show_hidden, "back, none are hidden now");
+    app_key(&a, K_LEAVE); again(); ORDER("f1 a0 m0 t0 ");
+    while (a.count) choose(1);
+    CHECK(a.total == 4, "all are hidden"); app_draw(&a, (uint16_t[PW * PH]){0});
+    for (AppKey k = K_NONE; k < K_MENU; k++) if (k != K_LEAVE && k != K_PROGRAMS && k != K_HISTORY) app_key(&a, k);
+    app_key(&a, K_A + 't' - 'a'); CHECK(!a.count && a.programs_open, "nothing to do with an empty list");
+    app_key(&a, K_LEAVE); again(); CHECK(!a.count, "and stays so");
+    choose(0); ORDER("a-0 f-0 m-0 t-0 "); choose(2); CHECK(!a.count && !a.show_hidden, "left out again");
+    choose(0); choose(1); ORDER("a0 f-0 m-0 t-0 "); CHECK(a.at == 0, "one back");
+    /* the menu's own keys */
+    ready(33); const int at = a.at; app_key(&a, K_MENU); CHECK(a.more_open && a.more_at == 0, "open"); app_key(&a, K_UP); CHECK(a.more_at == 0, "top");
+    for (int i = 0; i < 5; i++) app_key(&a, K_DOWN);
+    CHECK(a.more_at == 1, "two, none are hidden"); app_key(&a, K_RIGHT); app_key(&a, K_LEFT); app_key(&a, K_ALLOW); app_key(&a, K_A); app_key(&a, K_COMPARE); app_key(&a, K_PROGRAMS);
+    CHECK(a.more_open && a.at == at && a.programs[at].m == 33 && !a.unsaved, "other keys do nothing"); app_key(&a, K_LEAVE); CHECK(!a.more_open && a.programs_open && !runs, "Esc goes back to the list");
+    app_key(&a, K_MENU); app_key(&a, K_MENU); CHECK(!a.more_open, "Menu too");
+    fresh(33); present = 0; app_start(&a, &HW); app_key(&a, K_PROGRAMS); app_key(&a, K_MENU); CHECK(!a.more_open, "no programs, no menu"); app_key(&a, K_A);
+    fresh(33); app_start(&a, &HW); app_key(&a, K_MENU); CHECK(!a.more_open && !a.programs_open && !a.leave, "nothing on the first screen");
+    /* 1.1's file, and rubbish */
+    fresh(33); LIMIT(40, 41); const char *const old = "Tempo programs 1: speed / 12 MHz, program\n38 /games/terrane.tns\n30 /games/foxtrot.tns\n"; store(PROGRAMS_FILE, old, (int)strlen(old));
+    again(); ORDER("a0 f0 m0 t0 "); CHECK(a.programs[3].m == 38 && a.programs[1].m == 30, "1.1's speeds");
+    srand(3);
+    for (int i = 0; i < 1500; i++) {
+        static const char *const W[] = {"used ", "hidden ", "38 ", "/games/terrane.tns", "/games/foxtrot.tns", "/games/my game 2.tns", "\n", "\n", "x"};
+        char d[900];
+        int n = 0;
+        while (n < 700) n += snprintf(d + n, sizeof d - (size_t)n, "%s", W[rand() % 9]);
+        fresh(33); LIMIT(40, 41); store(PROGRAMS_FILE, d, n); app_start(&a, &HW); app_key(&a, K_PROGRAMS);
+        int seen = 0;
+        for (int k = 0; k < a.total; k++) { const Program *p = &a.programs[k]; CHECK(p->used <= USED_KEPT && !(p->used && p->hidden) && p->hidden == (k >= a.count), "line %d", k); if (p->used) CHECK(p->used == ++seen, "ranks: %s", order()); }
+        app_key(&a, K_MENU); app_draw(&a, (uint16_t[PW * PH]){0});
+    }
+    /* the longest file there can be fits (the calculator reads it back in 24576 bytes) */
+    fresh(33); present = 60; app_start(&a, &HW); app_key(&a, K_PROGRAMS);
+    int most = 60;
+    for (int i = 0; i < 60; i++) most += 2 * PATH_MAX_ + 14;
+    CHECK(most + USED_KEPT * (PATH_MAX_ + 8) <= 24576, "%d", most);
+}
+
+/* shortcuts: making them, and Tempo started by one */
+static void t_shortcut(void)
+{
+    const char *b;
+    int good = 0;
+    ready(33); to(38); choose(0);
+    CHECK(made.n == 1 && !strcmp(made.at, "/games/terrane_456.tns") && !strcmp(made.path, "/games/terrane.tns") && made.m == 38 && !a.bad_news && strstr(a.message, "Made terrane_456") && !sim.writes && !runs && !a.more_open, "%s: %s", made.at, a.message);
+    to(24); choose(0); CHECK(!strcmp(made.at, "/games/terrane_288.tns") && made.m == 24, "%s", made.at);
+    way = SHORT_TAKEN; choose(0); CHECK(made.n == 2 && a.bad_news && strstr(a.message, "another terrane_288"), "%s", a.message);
+    way = SHORT_FAILED; choose(0); CHECK(made.n == 2 && a.bad_news && strstr(a.message, "couldn't"), "%s", a.message); way = SHORT_MADE;
+    a.blocked = 24; choose(0); CHECK(made.n == 2 && a.bad_news && strstr(a.message, "blocked"), "%s", a.message);
+    ready(33); a.hurt = 1; choose(0); CHECK(!made.n && a.bad_news, "nothing is written after memory changed");
+    ready(33); snprintf(a.programs[a.at].path, PATH_MAX_, "/top.tns"); choose(0); CHECK(!strcmp(made.at, "/top_396.tns"), "%s", made.at);
+    for (int n = 140; n < PATH_MAX_; n++) {      /* the longest names */
+        ready(33); char *const q = a.programs[a.at].path; memset(q, 'n', (size_t)n); q[0] = '/'; strcpy(q + n - 4, ".tns"); const int before = made.n; choose(0);
+        CHECK(n + 4 < PATH_MAX_ ? made.n == before + 1 && (int)strlen(made.at) == n + 4 : made.n == before && a.bad_news && strstr(a.message, "too long"), "%d: %s", n, a.message);
+    }
+    /* started by one: from every speed, at every speed */
+    for (unsigned from = 24; from <= 33; from += 3)
+        for (unsigned m = 24; m <= 38; m++) {
+            fresh(from); LIMIT(40, 41); app_start(&a, &HW);
+            b = TRY(good = app_shortcut(&a, "/games/terrane.tns", m));
+            CHECK(!b && good && runs == 1 && !strcmp(ran_path, "/games/terrane.tns") && marked_right && sim.real_m == 33 && !fast_writes && sim_settled() && !a.blocked && !a.summary_open && sim.highest_m == (m > 33 ? m : 33),
+                  "x%u from x%u: %s, %s", m, from, b, a.message);
+            CHECK(find(PROGRAMS_FILE) < 0, "the list's file is left alone");
+            app_draw_fix(&a, (uint16_t[PW * PH]){0});
+            restart(33); CHECK(!a.blocked && !a.trying, "no marker left");
+        }
+#define FROM(path, m) ({ b = TRY(good = app_shortcut(&a, path, m)); CHECK(!b && !fast_writes, "%s", b); good; })
+    fresh(33); app_start(&a, &HW); CHECK(!FROM("/games/terrane.tns", 38) && !runs && !sim.writes && strstr(a.message, "tempo_limit"), "no limit known here: %s", a.message);
+    fresh(33); LIMIT(40, 41); app_start(&a, &HW); CHECK(!FROM("/games/terrane.tns", 39) && !FROM("/games/terrane.tns", 0) && !FROM("/games/terrane.tns", 23) && !FROM("/games/terrane.tns", 4000000000u) && !runs && !sim.writes, "%s", a.message);
+    gone = 1; CHECK(!FROM("/games/terrane.tns", 38) && !runs && !sim.writes && strstr(a.message, "terrane isn't where it was"), "%s", a.message); gone = 0;
+    char far[400]; memset(far, 'x', sizeof far); far[0] = '/', far[399] = 0; CHECK(!FROM(far, 33) && !runs, "%s", a.message);
+    fresh(33); LIMIT(40, 41); known = 0; app_start(&a, &HW); CHECK(!FROM("/games/terrane.tns", 38) && !runs && !sim.writes && strstr(a.message, "Ndless"), "%s", a.message);
+    fresh(33); LIMIT(40, 41); app_start(&a, &HW); writable = 0; CHECK(!FROM("/games/terrane.tns", 38) && !runs && !sim.writes, "%s", a.message);
+    fresh(33); sim.other_code = 1; app_start(&a, &HW); CHECK(!FROM("/games/terrane.tns", 33) && !runs && !sim.writes && a.message[0], "%s", a.message);
+    static const struct { int how; const char *says; } W[] = {{RUN_DEAD, "couldn't be started"}, {RUN_GAVE_UP, "didn't stay at 456"}, {RUN_FAST_FILE, "check its files"}, {RUN_STUCK, "stuck at 456"}, {RUN_MEMORY, "Memory changed"}, {RUN_UNSEEN, "wasn't seen"}};
+    for (unsigned i = 0; i < sizeof W / sizeof *W; i++) {
+        fresh(33); LIMIT(40, 41); app_start(&a, &HW); how = (__typeof__(how))W[i].how;
+        CHECK(!FROM("/games/terrane.tns", 38) && a.bad_news && strstr(a.message, W[i].says), "%u: %s", i, a.message);
+    }
+    /* it froze: the next time that shortcut starts nothing, whenever that was */
+    unsigned marked = 0;
+    for (int at = 1; at < 200; at++) {
+        fresh(33); LIMIT(40, 41); app_start(&a, &HW); calls = 0, freeze_at = at;
+        b = TRY(good = app_shortcut(&a, "/games/terrane.tns", 38));
+        const int was_fast = sim.highest_m > 33, over = runs && sim.real_m == 33;
+        CHECK(!fast_writes, "moment %d", at);
+        restart(33);
+        if (!b) { CHECK(!a.blocked && good && at > 20, "%d moments", at); break; }
+        CHECK(!was_fast || over || a.blocked == 38, "moment %d: was fast, froze, isn't blocked", at);
+        if (a.blocked) {
+            marked++, runs = 0;
+            CHECK(!FROM("/games/terrane.tns", 38) && !runs && !sim.writes && strstr(a.message, "Open tempo"), "%s", a.message);
+            CHECK(FROM("/games/terrane.tns", 37) && runs == 1, "a slower one goes: %s", a.message);
+        }
+    }
+    CHECK(marked > 10, "%u", marked);
+    /* the file itself: the real one, filled in */
+    static uint8_t f[20000], was[20000];
+    FILE *h = fopen("build/shortcut.tns", "rb");
+    const int len = h ? (int)fread(f, 1, sizeof f, h) : 0;
+    if (h) fclose(h);
+    memcpy(was, f, sizeof f);
+    CHECK(len > 1000 && !memcmp(f, "PRG", 4) && !memcmp(f + len - (int)sizeof SHORTCUT_END + 1, SHORTCUT_END, sizeof SHORTCUT_END - 1), "%d bytes", len);
+    CHECK(!shortcut_fill(f, len, far, "/a", 38) && !shortcut_fill(f, len, "/a", far, 38) && !shortcut_fill(f, len, "/a", "/b", 100) && !memcmp(f, was, sizeof f), "refused, untouched");
+    CHECK(!shortcut_fill(f, 1000, "/a", "/b", 38), "no place for it");
+    for (int k = 0; k < 2; k++) {            /* (the second over the first, as one made again is) */
+        char t[SHORTCUT_PATH], p[SHORTCUT_PATH]; memset(t, 'T', sizeof t); memset(p, 'P', sizeof p); t[0] = p[0] = '/', t[k ? 5 : SHORTCUT_PATH - 1] = p[k ? 9 : SHORTCUT_PATH - 1] = 0;
+        CHECK(shortcut_fill(f, len, t, p, 38), "filled in");
+        int at = 0, differ = 0; while (memcmp(f + at, SHORTCUT_MARK, sizeof SHORTCUT_MARK)) at++;
+        const Shortcut *const s = (const Shortcut *)(f + at);
+        CHECK(!strcmp(s->tempo, t) && !strcmp(s->program, p) && !strcmp(s->m, "38"), "%s %s %s", s->tempo, s->program, s->m);
+        for (int i = 0; i < len; i++) if (i < at || i >= at + (int)sizeof *s) differ += f[i] != was[i];
+        CHECK(!differ, "%d bytes elsewhere", differ);
+    }
+    memcpy(f + len, f, 5000); CHECK(!shortcut_fill(f, len + 5000, "/a", "/b", 38), "two places: which one?");
+}
+
 static void picture_of(const char *name, void (*draw)(const App *, uint16_t *))
 {
     static uint16_t p[PW * PH];
@@ -474,7 +652,7 @@ static void t_pictures(void)
     a.compared = (Compared){{34777, 345578}, {47827, 475130}}; snprintf(a.message, sizeof a.message, "It runs at 396 MHz."); picture("compare_real");
     a.compared = (Compared){{4294967295u, 0}, {1, 0}}; picture("compare_odd");
     ready(33); to(38); play_s = 754; app_key(&a, K_SET); picture("summary");
-    snprintf(a.programs[2].path, sizeof a.programs[2].path, "/games/a program whose name goes on and on and never fits.tns"); a.sum.seconds = 7260, a.sum.downs = 0, a.sum.percent = 100; picture("summary_long");
+    snprintf(a.programs[a.at].path, sizeof a.programs[a.at].path, "/games/a program whose name goes on and on and never fits.tns"); a.sum.seconds = 7260, a.sum.downs = 0, a.sum.percent = 100; picture("summary_long");
     ready(33); to(33); how = RUN_SLOWER; app_key(&a, K_SET); picture("summary_slowed");
     ready(33); to(38); how = RUN_FAST_FILE; app_key(&a, K_SET); picture("summary_bad");
     ready(33); to(38); how = RUN_MOVED; app_key(&a, K_SET); picture("summary_moved"); how = RUN_WELL;
@@ -492,7 +670,14 @@ static void t_pictures(void)
     how = RUN_FAST_FILE; app_key(&a, K_SET); picture("ran_badly");
     ready(33); to(38); hurt_at = 1; app_key(&a, K_SET); picture("ran_memory");
     ready(33); to(38); store(STATE_FILE, "Tempo state 1\ntrying 38\nblocked 0\nend\n", 39); app_key(&a, K_LEAVE); restart(33); picture("game_froze");
-    app_key(&a, K_PROGRAMS); a.at = 2; app_key(&a, K_SET); picture("program_blocked");
+    app_key(&a, K_PROGRAMS); go('t'); app_key(&a, K_SET); picture("program_blocked");
+    ready(33); go('t'); to(38); start_program(&a); go('f'); start_program(&a); go('m'); picture("list");
+    go('t'); choose(0); picture("made"); app_key(&a, K_MENU); picture("menu"); app_key(&a, K_LEAVE);
+    go('m'); choose(1); picture("hid"); app_key(&a, K_MENU); app_key(&a, K_DOWN); app_key(&a, K_DOWN); picture("menu3"); app_key(&a, K_SET); picture("hidden"); app_key(&a, K_MENU); picture("menu_hidden"); app_key(&a, K_LEAVE);
+    go('a'); app_key(&a, K_MENU); picture("menu_long"); app_key(&a, K_LEAVE); app_key(&a, K_UP); app_key(&a, K_DOWN); a.blocked = 38; picture("list_del"); a.blocked = 0;
+    app_key(&a, K_MENU); app_key(&a, K_DOWN); app_key(&a, K_DOWN); app_key(&a, K_SET); while (a.count) choose(1); a.message[0] = 0; picture("all_hidden"); app_key(&a, K_MENU); picture("menu_empty");
+    fresh(33); LIMIT(40, 41); app_start(&a, &HW); how = RUN_GAVE_UP; app_shortcut(&a, "/games/terrane.tns", 38); picture_of("shortcut_bad", app_draw_fix); how = RUN_WELL;
+    a.busy = 1, a.bad_news = 0; snprintf(a.message, sizeof a.message, "Starting terrane..."); picture_of("shortcut", app_draw_fix); a.busy = 0;
     ready(33); snprintf(a.programs[0].path, sizeof a.programs[0].path, "/documents/nm-test/terrane/terrane.tns"); a.at = 0; picture("same_name");
     snprintf(a.programs[0].path, sizeof a.programs[0].path, "/a folder whose name is far too long to fit on this line at all, ever/terrane.tns"); picture("same_name_long");
     snprintf(a.programs[0].path, sizeof a.programs[0].path, "/terrane.tns"); picture("same_name_top");
@@ -523,14 +708,14 @@ static void t_pictures(void)
 
 int main(int argc, char **argv)
 {
-    static void (*const G[])(void) = {t_keys, t_freeze, t_faults, t_files, t_pictures, t_programs, t_summary, t_compare, t_fix};
-    static const char *const N[] = {"app: keys", "app: freezes", "app: faults", "app: files", "app: pictures", "app: programs", "app: summary", "app: comparison", "app: tempo_396"};
+    static void (*const G[])(void) = {t_keys, t_freeze, t_faults, t_files, t_pictures, t_programs, t_summary, t_compare, t_fix, t_list, t_shortcut};
+    static const char *const N[] = {"app: keys", "app: freezes", "app: faults", "app: files", "app: pictures", "app: programs", "app: summary", "app: comparison", "app: tempo_396", "app: list", "app: shortcuts"};
     FILE *f = fopen("build/switch_arm.bin", "rb");
     arm_bytes = f ? (uint32_t)fread(arm_code, 1, sizeof arm_code, f) : 0;
     if (!arm_bytes) { puts("FAILED: no build/switch_arm.bin"); return 1; }
     fclose(f);
-    if (argc > 1 && !strcmp(argv[1], "groups")) { puts("9"); return 0; }
-    for (int i = 0; i < 9; i++) {
+    if (argc > 1 && !strcmp(argv[1], "groups")) { puts("11"); return 0; }
+    for (int i = 0; i < 11; i++) {
         if (argc > 1 && atoi(argv[1]) != i) continue;
         const unsigned c0 = checks, f0 = failed;
         G[i]();
