@@ -52,7 +52,8 @@ Up to 396 MHz is what the calculator does by itself. **Above that is overclockin
 
 ## Using it
 
-**Speed:** left and right choose, Enter sets. The dial shows the speed now, the dot the one you chose.
+**Speed:** left and right choose, Enter sets. The dial shows the speed now, the dot the one you chose, and the
+number at the top right is Tempo's version.
 
 **Programs** (P): up and down choose a program, left and right its speed, Enter runs it. Tempo has to
 start the program for its speed to count. It lists every Ndless program it finds, up to 60: the five
@@ -76,13 +77,13 @@ the shortcut again.
 **Compare** (C): draws the same picture and copies the same memory for half a second each, at 288 and at
 396 MHz, and shows both. Afterwards the speed is what it was.
 
-**History** (H): every change, and how it went.
+**History** (H): the last 40 changes, and how they went. Up and down go through them.
 
 **tempo_396** does one thing: 396 MHz, checked, in a few seconds. It closes by itself. The calculator
 can slow down again the next time a cable goes in; then open it again.
 
 **Del** allows a blocked speed again. **Esc** goes back. Tempo closes by itself after three minutes
-without a key.
+without a key, and keeps the speeds you chose for programs.
 
 ### Finding your calculator's limit
 

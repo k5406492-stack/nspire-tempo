@@ -26,6 +26,13 @@ static void shorten(char *s, const Font *f, int w)
         strcpy(s + n, "...");
     } while (text_width(f, s) > w && n--);
 }
+/* Where in a list this is: rows of its n lines are on the screen, the first of them is top. */
+static void scroll_bar(uint16_t *p, int y, int high, int top, int rows, int n)
+{
+    const int bar = high * rows / n < 10 ? 10 : high * rows / n;
+    paint_round(p, 313, y, 3, high, 1, CARD);
+    paint_round(p, 313, y + (high - bar) * top / (n - rows), 3, bar, 1, SOFT);
+}
 /* ---- the speed ---- */
 #define DIAL_Y 97
 #define DIAL_R 62
@@ -85,9 +92,29 @@ static void draw_choice(const App *a, uint16_t *p, int x, int w)
         button(p, x + 10, 111, w - 20, "Enter  Set", BLUE, BACK);
 }
 
-static void draw_speed(const App *a, uint16_t *p)
+static void first_page(uint16_t *p)
 {
     page(p, "Tempo");
+    ending(p, &FONT_SMALL, PW - SIDE, 11, VERSION, FAINT);
+}
+/* a line of small text where a message would be */
+static void hint(uint16_t *p, const char *s)
+{
+    paint_box(p, SIDE, 170, PW - 2 * SIDE, 1, EDGE);
+    paint_text(p, &FONT_SMALL, SIDE, 180, s, SOFT);
+}
+/* what no longer can be chosen, for the hint; 0: everything can */
+static int blocked_hint(const App *a, uint16_t *p)
+{
+    char s[60];
+    if (a->blocked)
+        snprintf(s, sizeof s, a->blocked == M_RATED && a->fastest == M_RATED ? "%u MHz is blocked." : "%u MHz and above are blocked.", M_MHZ(a->blocked)), hint(p, s);
+    return a->blocked != 0;
+}
+
+static void draw_speed(const App *a, uint16_t *p)
+{
+    first_page(p);
     if (a->locked)
         draw_dial(a, p, PW / 2);
     else {
@@ -96,11 +123,13 @@ static void draw_speed(const App *a, uint16_t *p)
     }
     keys(p, a->locked ? "H\nHistory\nEsc\nLeave" :
          a->blocked && !app_blocked(a, a->chosen) ? "Del\nAllow\nP\nPrograms\nH\nHistory\nEsc\nLeave" : "P\nPrograms\nC\nCompare\nH\nHistory\nEsc\nLeave");
-    if (!a->message[0] && a->fastest > M_RATED) {
+    if (!a->message[0] && !blocked_hint(a, p)) {
         char s[60];
         snprintf(s, sizeof s, "Programs can run at up to %u MHz.", M_MHZ(a->fastest));
-        paint_box(p, SIDE, 170, PW - 2 * SIDE, 1, EDGE);
-        paint_text(p, &FONT_SMALL, SIDE, 180, s, SOFT);
+        if (a->now == M_USB)
+            hint(p, "A USB cable often slows it down to 288 MHz.");
+        else if (a->fastest > M_RATED)
+            hint(p, s);
     }
     message(p, a->message, a->busy ? MARK_BUSY : a->bad_news ? MARK_BAD : MARK_GOOD);
 }
@@ -127,11 +156,9 @@ static void draw_program(const App *a, uint16_t *p, int i, int y)
     char s[PATH_MAX_ + 8];
     if (here)
         paint_round(p, SIDE - 4, y, 300, ROW_H, 5, EDGE);
-    else if (i + 1 < a->count && i + 1 != a->at && g->used && !g[1].used)       /* those used last end here */
-        paint_box(p, SIDE + 4, y + ROW_H - 1, 284, 1, EDGE);
     snprintf(s, sizeof s, "%s", app_program_name(g));
     shorten(s, here ? &FONT_BOLD : &FONT_TEXT, left - SIDE - 4);
-    const int end = paint_text(p, here ? &FONT_BOLD : &FONT_TEXT, SIDE + 4, y, s, g->hidden ? FAINT : TEXT);
+    const int end = paint_text(p, here ? &FONT_BOLD : &FONT_TEXT, SIDE + 4, y, s, !g->hidden ? TEXT : here ? SOFT : FAINT);
     if (twice(a, i)) {
         char where[PATH_MAX_];
         snprintf(where, sizeof where, "%s", g->path);
@@ -166,21 +193,19 @@ static void draw_programs(const App *a, uint16_t *p)
     int top = a->at - ROWS / 2;
     if (top > a->count - ROWS) top = a->count - ROWS;
     if (top < 0) top = 0;
-    for (int i = top; i < a->count && i < top + ROWS; i++)
-        draw_program(a, p, i, LIST_Y + (i - top) * ROW_H);
-    if (a->count > ROWS) {                   /* where in the list this is */
-        const int high = ROWS * ROW_H, bar = high * ROWS / a->count < 10 ? 10 : high * ROWS / a->count;
-        paint_round(p, 313, LIST_Y, 3, high, 1, CARD);
-        paint_round(p, 313, LIST_Y + (high - bar) * top / (a->count - ROWS), 3, bar, 1, SOFT);
+    for (int i = top, y = LIST_Y; i < a->count && i < top + ROWS; i++, y += ROW_H) {
+        if (i > top && a->programs[i - 1].used && !a->programs[i].used)        /* those used last end here */
+            paint_box(p, SIDE + 4, y + 2, 284, 1, EDGE), y += 5;
+        draw_program(a, p, i, y);
     }
-    if (!a->message[0] && a->count) {
-        paint_box(p, SIDE, 170, PW - 2 * SIDE, 1, EDGE);
-        paint_lines(p, &FONT_SMALL, SIDE, 180, PW - 2 * SIDE, a->count > ROWS ? "A letter goes to the next name that starts with it." :
+    if (a->count > ROWS)
+        scroll_bar(p, LIST_Y, ROWS * ROW_H, top, ROWS, a->count);
+    if (!a->message[0] && a->count && !blocked_hint(a, p))
+        hint(p, a->count > ROWS ? "A letter goes to the next name that starts with it." :
                     a->fastest > M_RATED ? "Files are always read and saved at 396 MHz." :
-                    "To go above 396 MHz, run tempo_limit first.", SOFT);
-    }
+                    "To go above 396 MHz, run tempo_limit first.");
     keys(p, a->locked || !a->total ? "Esc\nBack" : !a->count ? "Menu\nMore\nEsc\nBack" :
-         a->blocked ? LEFT_ARROW " " RIGHT_ARROW "\nSpeed\nEnter\nRun\nDel\nAllow\nMenu\nMore" :
+         app_blocked(a, a->programs[a->at].m) ? LEFT_ARROW " " RIGHT_ARROW "\nSpeed\nEnter\nRun\nDel\nAllow\nMenu\nMore" :
          LEFT_ARROW " " RIGHT_ARROW "\nSpeed\nEnter\nRun\nMenu\nMore\nEsc\nBack");
     message(p, a->message, a->busy ? MARK_BUSY : a->bad_news ? MARK_BAD : MARK_GOOD);
 }
@@ -311,7 +336,9 @@ void app_draw_sample(uint16_t *p)
 /* ---- tempo_396 ---- */
 void app_draw_fix(const App *a, uint16_t *p)
 {
-    page(p, "Tempo");
+    first_page(p);
+    if (a->message[0] && !a->busy)
+        keys(p, "Esc\nClose");
     draw_dial(a, p, PW / 2);
     message(p, a->message, a->busy ? MARK_BUSY : a->bad_news ? MARK_BAD : MARK_GOOD);
 }
@@ -323,7 +350,9 @@ static void draw_history(const App *a, uint16_t *p)
     page(p, "History");
     if (!a->lines)
         centred(p, &FONT_TEXT, PW / 2, 96, "Each change of speed is noted here.", SOFT);
-    for (int i = a->lines - 1, y = 34; i >= 0 && y + 18 <= FOOT - 8; i--, y += 18) {
+    const int more = a->lines > HISTORY_ROWS, x = more ? PW - SIDE - 6 : PW - SIDE;
+    for (int row = 0; row < HISTORY_ROWS && row + a->history_at < a->lines; row++) {
+        const int i = a->lines - 1 - a->history_at - row, y = 34 + row * 18;
         const HistoryLine *h = &a->history[i];
         const int bad = h->kind == H_FAILED || h->kind == H_MEMORY || h->kind == H_FROZE;
         paint_disc(p, SIDE + 4, y + 8, 3, bad ? RED : h->kind == H_ALLOWED ? SOFT : h->from > M_MHZ(M_RATED) ? AMBER : BLUE);
@@ -339,12 +368,14 @@ static void draw_history(const App *a, uint16_t *p)
         else
             snprintf(s, sizeof s, "%s", h->kind == H_FAILED ? "Didn't work, blocked" : h->kind == H_MEMORY ? "Damaged memory" :
                      h->kind == H_FROZE ? "Stopped, blocked" : "Allowed again");
-        ending(p, &FONT_SMALL, 276, y + 1, s, bad ? RED : SOFT);
+        ending(p, &FONT_SMALL, x - 32, y + 1, s, bad ? RED : SOFT);
         snprintf(s, sizeof s, "%u", h->number);
         if (text_width(&FONT_SMALL, s) <= 28)
-            ending(p, &FONT_SMALL, PW - SIDE, y + 1, s, FAINT);
+            ending(p, &FONT_SMALL, x, y + 1, s, FAINT);
     }
-    keys(p, "Esc\nBack");
+    if (more)
+        scroll_bar(p, 34, HISTORY_ROWS * 18 - 2, a->history_at, HISTORY_ROWS, a->lines);
+    keys(p, more ? "Up Down\nMore\nEsc\nBack" : "Esc\nBack");
 }
 
 void app_draw(const App *a, uint16_t *p)

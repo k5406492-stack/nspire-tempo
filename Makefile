@@ -10,7 +10,7 @@ PROBE = src/decode.c src/probe.c src/hw_read_nspire.c src/main_probe_nspire.c
 TRIAL = src/decode.c src/change.c src/trial.c src/probe.c src/hw_read_nspire.c src/hw_switch_nspire.c src/main_trial_nspire.c
 
 APP = src/decode.c src/change.c src/probe.c src/hw_read_nspire.c src/hw_switch_nspire.c src/paint.c src/font.c src/app.c src/screens.c src/parts.c \
-  src/guard.c src/hw_guard_nspire.c src/shortcut.c
+  src/guard.c src/hw_guard_nspire.c src/shortcut.c src/held.c
 
 all: build/tempo.tns build/tempo_396.tns build/tempo_limit.tns build/tempo_limitkeys.tns build/tempo_selftest.tns build/tempo_probe.tns build/tempo_trial.tns
 
@@ -43,7 +43,7 @@ build/tempo_selftest.elf: $(APP:src/%.c=build/nspire/%.o) build/nspire/main_self
 build/nspire/main_396_nspire.o: src/main_app_nspire.c $(HDRS)
 	@mkdir -p $(@D)
 	nspire-gcc $(WARN) -O2 -marm -DTEMPO_FIX -c $< -o $@
-build/tempo_396.elf: $(patsubst src/%.c,build/nspire/%.o,$(filter-out %guard.c %guard_nspire.c %shortcut.c,$(APP))) build/nspire/main_396_nspire.o build/nspire/switch_arm.o
+build/tempo_396.elf: $(patsubst src/%.c,build/nspire/%.o,$(filter-out %guard.c %guard_nspire.c %shortcut.c %held.c,$(APP))) build/nspire/main_396_nspire.o build/nspire/switch_arm.o
 	nspire-ld $^ -o $@ -Wl,--gc-sections
 build/tempo.tns build/tempo_selftest.tns build/tempo_396.tns: %.tns: %.elf
 	genzehn --input $< --output $@.zehn --name "Tempo" --author "Tempo" --version 1 --240x320-support true --uses-lcd-blit true
@@ -122,7 +122,7 @@ build/test_lib: tests/test_lib.c $(SIM) build/lib/tempo.c lib/tempo.h $(HDRS) bu
 build/test_both: tests/test_both.c $(SIM) src/guard.c build/lib/tempo.c lib/tempo.h $(HDRS) build/switch_arm.bin
 	gcc $(WARN) -Wno-clobbered -O2 -g -DTEMPO_HW=SIM_ARM_HW -fsanitize=address,undefined -fno-sanitize-recover=undefined $(filter %.c,$^) -o $@
 
-build/test_app: tests/test_app.c $(SIM) src/guard.c src/app.c src/screens.c src/parts.c src/paint.c src/font.c src/shortcut.c $(HDRS) build/switch_arm.bin build/shortcut.tns
+build/test_app: tests/test_app.c $(SIM) src/guard.c src/app.c src/screens.c src/parts.c src/paint.c src/font.c src/shortcut.c src/held.c $(HDRS) build/switch_arm.bin build/shortcut.tns
 	gcc $(WARN) -Wno-clobbered -O2 -g -fsanitize=address,undefined -fno-sanitize-recover=undefined $(filter %.c,$^) -o $@
 
 build/test_limit: tests/test_limit.c $(SIM) src/limit.c src/limit_screen.c src/parts.c src/paint.c src/font.c src/stress.c $(HDRS) build/switch_arm.bin

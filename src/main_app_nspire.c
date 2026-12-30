@@ -21,6 +21,7 @@
 #include "hw_guard_nspire.h"
 #include "hw_read_nspire.h"
 #include "hw_switch_nspire.h"
+#include "held.h"
 #include "paint.h"
 #include "probe.h"
 
@@ -31,6 +32,9 @@ static char folder[256], check[4096 * 6];
 static App app;
 #ifndef TEMPO_FIX
 static const char *self;
+#endif
+#if !defined TEMPO_SCRIPT && !defined TEMPO_FIX
+static Keys held = {KEYS_HELD, 0, 0};    /* at the start: the Enter that opened Tempo */
 #endif
 
 /* by the whole path: the OS's own boxes change the current folder */
@@ -72,6 +76,10 @@ static uint32_t slowest;                /* drawing, 1/32768 s */
 #endif
 static void show(const App *a)
 {
+#if !defined TEMPO_SCRIPT && !defined TEMPO_FIX
+    if (a->busy)                         /* something long begins: what is held after it isn't for Tempo */
+        held.down = KEYS_HELD;
+#endif
 #ifdef TEMPO_SCRIPT
     const uint32_t t0 = ticks_now(&HW_READ);
 #endif
@@ -315,33 +323,27 @@ static void leave_soon(uint32_t seconds)
 #if !defined TEMPO_SCRIPT && !defined TEMPO_FIX
 static AppKey next_key(void)
 {
-    static const struct { const t_key *key; AppKey is; int repeats; } KEYS[] = {
-        {&KEY_NSPIRE_LEFT, K_LEFT, 1}, {&KEY_NSPIRE_4, K_LEFT, 1}, {&KEY_NSPIRE_RIGHT, K_RIGHT, 1}, {&KEY_NSPIRE_6, K_RIGHT, 1},
-        {&KEY_NSPIRE_ENTER, K_SET, 0}, {&KEY_NSPIRE_CLICK, K_SET, 0}, {&KEY_NSPIRE_DEL, K_ALLOW, 0},
-        {&KEY_NSPIRE_MENU, K_MENU, 0}, {&KEY_NSPIRE_UP, K_UP, 1}, {&KEY_NSPIRE_8, K_UP, 1},
-        {&KEY_NSPIRE_DOWN, K_DOWN, 1}, {&KEY_NSPIRE_2, K_DOWN, 1}, {&KEY_NSPIRE_ESC, K_LEAVE, 0}};
+    static const struct { const t_key *key; AppKey is; int repeats, pad; } KEYS[] = {
+        {&KEY_NSPIRE_LEFT, K_LEFT, 1, 1}, {&KEY_NSPIRE_4, K_LEFT, 1, 0}, {&KEY_NSPIRE_RIGHT, K_RIGHT, 1, 1}, {&KEY_NSPIRE_6, K_RIGHT, 1, 0},
+        {&KEY_NSPIRE_ENTER, K_SET, 0, 0}, {&KEY_NSPIRE_CLICK, K_SET, 0, 1}, {&KEY_NSPIRE_DEL, K_ALLOW, 0, 0},
+        {&KEY_NSPIRE_MENU, K_MENU, 0, 0}, {&KEY_NSPIRE_UP, K_UP, 1, 1}, {&KEY_NSPIRE_8, K_UP, 1, 0},
+        {&KEY_NSPIRE_DOWN, K_DOWN, 1, 1}, {&KEY_NSPIRE_2, K_DOWN, 1, 0}, {&KEY_NSPIRE_ESC, K_LEAVE, 0, 0}};
     static const t_key *const LETTERS[26] = {
         &KEY_NSPIRE_A, &KEY_NSPIRE_B, &KEY_NSPIRE_C, &KEY_NSPIRE_D, &KEY_NSPIRE_E, &KEY_NSPIRE_F, &KEY_NSPIRE_G, &KEY_NSPIRE_H, &KEY_NSPIRE_I,
         &KEY_NSPIRE_J, &KEY_NSPIRE_K, &KEY_NSPIRE_L, &KEY_NSPIRE_M, &KEY_NSPIRE_N, &KEY_NSPIRE_O, &KEY_NSPIRE_P, &KEY_NSPIRE_Q, &KEY_NSPIRE_R,
         &KEY_NSPIRE_S, &KEY_NSPIRE_T, &KEY_NSPIRE_U, &KEY_NSPIRE_V, &KEY_NSPIRE_W, &KEY_NSPIRE_X, &KEY_NSPIRE_Y, &KEY_NSPIRE_Z};
-    static int held = 1, count;          /* held at the start: the Enter that opened Tempo */
-    AppKey k = K_NONE;
-    int repeats = 0;
-    for (unsigned i = 0; i < sizeof KEYS / sizeof *KEYS && !k; i++)
-        if ((isKeyPressed)(KEYS[i].key))
-            k = KEYS[i].is, repeats = KEYS[i].repeats;
-    for (int i = 0; i < 26 && !k; i++)
-        if ((isKeyPressed)(LETTERS[i]))
-            k = (AppKey)(K_A + i);
-    if (!k) {
-        held = 0;
-        return K_NONE;
+    enum { NAMED = sizeof KEYS / sizeof *KEYS };
+    uint64_t pressed = 0, repeats = 0, pad = 0;
+    for (int i = 0; i < NAMED; i++) {
+        const uint64_t bit = (uint64_t)1 << i;
+        pressed |= (isKeyPressed)(KEYS[i].key) ? bit : 0;
+        repeats |= KEYS[i].repeats ? bit : 0;
+        pad |= KEYS[i].pad ? bit : 0;
     }
-    if (!held) {
-        held = 1, count = 0;
-        return k;
-    }
-    return repeats && ++count > 15 && count % 4 == 0 ? k : K_NONE;    /* 20 ms each */
+    for (int i = 0; i < 26; i++)
+        pressed |= (isKeyPressed)(LETTERS[i]) ? (uint64_t)1 << (NAMED + i) : 0;
+    const int k = keys_next(&held, pressed, repeats, pad);
+    return k < 0 ? K_NONE : k < NAMED ? KEYS[k].is : (AppKey)(K_A + k - NAMED);
 }
 #endif
 
@@ -420,6 +422,7 @@ int main(int argc, char **argv)
         }
         wait_ms(20);
     }
+    app_end(&app);
 #endif
 #ifdef TEMPO_SCRIPT
     text_add(&out, "slowest drawing: %u us\n", (unsigned)(slowest * 15625 / 512));

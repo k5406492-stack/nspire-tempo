@@ -6,9 +6,11 @@
 #include "fastest.h"
 #include "guard.h"
 
+#define VERSION "1.2.1"
 #define STATE_FILE "tempo_state.txt.tns"
 #define HISTORY_FILE "tempo_history.txt.tns"
 #define HISTORY_KEPT 40
+#define HISTORY_ROWS 9               /* of those on the screen */
 #define PROGRAMS_FILE "tempo_programs.txt.tns"
 #define LIMIT_FILE "limit_state.txt.tns"     /* tempo_limit's: how far this calculator goes */
 #define PROGRAMS_MAX 60
@@ -78,7 +80,7 @@ struct App {
     int bad_news;                    /* the message is about something wrong */
     char message[200];
     HistoryLine history[HISTORY_KEPT];   /* oldest first */
-    int lines;
+    int lines, history_at;           /* history_at: how many of the newest are above the screen */
     Program programs[PROGRAMS_MAX];
     int total, count, at, listed, unsaved;       /* count: those in the list; the hidden ones are after them */
     int show_hidden;                 /* then they are in the list too */
@@ -91,6 +93,7 @@ struct App {
 
 void app_start(App *a, const AppHw *hw);
 void app_key(App *a, AppKey key);
+void app_end(App *a);                /* Tempo closes, by a key or by itself: keep what was chosen */
 void app_look(App *a);               /* measure again (the speed may have changed) */
 /* All that tempo_396 does: normal speed, whatever it was. 1: it runs at 396 MHz now. */
 int app_fix(App *a);

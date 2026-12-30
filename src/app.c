@@ -441,7 +441,7 @@ static void compare(App *a)
         return;
     a->compared = c;
     a->compare_open = 1;
-    snprintf(a->message, sizeof a->message, was == M_RATED ? "It runs at 396 MHz." : "Back at %u MHz. Esc, Enter: 396.", M_MHZ(was));
+    snprintf(a->message, sizeof a->message, was == M_RATED ? "It runs at 396 MHz." : "Back at %u MHz, as before.", M_MHZ(was));
     a->bad_news = 0;
 }
 
@@ -705,6 +705,12 @@ static void programs_key(App *a, AppKey key)
         a->message[0] = 0;
 }
 
+void app_end(App *a)
+{
+    if (a->unsaved)
+        save_programs(a);
+}
+
 void app_key(App *a, AppKey key)
 {
     if (key >= K_A && (!a->programs_open || a->history_open)) {          /* letters are names' only in the programs */
@@ -727,9 +733,13 @@ void app_key(App *a, AppKey key)
         a->compare_open = 0;
         compare(a);
     } else if (key == K_HISTORY)
-        a->history_open ^= 1;
+        a->history_open ^= 1, a->history_at = 0;
     else if (a->history_open) {
-        if (key != K_NONE)
+        if (key == K_UP && a->history_at > 0)
+            a->history_at--;
+        else if (key == K_DOWN && a->history_at + HISTORY_ROWS < a->lines)
+            a->history_at++;
+        else if (key != K_NONE && key != K_UP && key != K_DOWN)
             a->history_open = 0;
     } else if (key == K_PROGRAMS && !a->locked && !a->programs_open) {
         if (!a->listed) {
@@ -741,11 +751,14 @@ void app_key(App *a, AppKey key)
         a->programs_open = 1, a->message[0] = 0;
     } else if (a->programs_open && (key != K_ALLOW || a->more_open))
         programs_key(a, key);
-    else if (key == K_LEFT && a->chosen > M_USB)
-        a->chosen--;
-    else if (key == K_RIGHT && a->chosen < M_RATED)
-        a->chosen++;
-    else if (key == K_SET)
+    else if (key == K_LEFT || key == K_RIGHT) {
+        if (key == K_LEFT && a->chosen > M_USB)
+            a->chosen--;
+        else if (key == K_RIGHT && a->chosen < M_RATED)
+            a->chosen++;
+        if (!a->locked)
+            a->message[0] = 0;               /* it was about the speed before */
+    } else if (key == K_SET)
         set_speed(a, a->chosen, 0);
     else if (key == K_ALLOW && a->blocked && !a->locked) {
         const unsigned was = a->blocked;

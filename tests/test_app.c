@@ -5,6 +5,7 @@
 #include "../sim/sim.h"
 #include "../sim/arm.h"
 #include "../src/app.h"
+#include "../src/held.h"
 #include "../src/paint.h"
 #include "../src/shortcut.h"
 
@@ -625,6 +626,84 @@ static void t_shortcut(void)
     memcpy(f + len, f, 5000); CHECK(!shortcut_fill(f, len + 5000, "/a", "/b", 38), "two places: which one?");
 }
 
+/* what is held down, look after look (every 20 ms): bits 0-3 repeat, 2-4 are the touchpad's */
+static const char *held(const char *looks)
+{
+    static char out[200];
+    Keys k = {KEYS_HELD, 0, 0};
+    char *o = out;
+    for (const char *s = looks; *s; s++) {   /* a digit for one key, letters for two; '.' none; '!' something long */
+        if (*s == '!') { k.down = KEYS_HELD; continue; }
+        const uint64_t p = *s == '.' ? 0 : *s >= 'a' ? (1ull << (*s - 'a')) | 1ull << 38 : 1ull << (*s - '0');
+        const int n = keys_next(&k, p, 15, 28);
+        *o++ = n < 0 ? '-' : n == 38 ? 'Z' : (char)('0' + n);
+    }
+    *o = 0;
+    return out;
+}
+#define HELD(looks, want) CHECK(!strcmp(held(looks), want), "%s: %s, not %s", looks, held(looks), want)
+static void t_held(void)
+{
+    HELD("666..6", "-----6");                /* held since before the start */
+    HELD("00000000000000000000000000.0", "---------------------------0");
+    HELD(".666666666666666666666666..6", "-6-------------------------6");
+    HELD(".0000000000000000000000000.", "-0---------------0---0---0-");
+    HELD(".6g66.", "-6Z---");            /* another before the first is up; the first doesn't count again */
+    HELD(".6g88", "-6Z8-");
+    HELD(".g..", "-6--");                  /* both at the same look and gone at the next: only one */
+    HELD(".gg.", "-6Z-");
+    HELD(".2224.4", "-2----4");            /* the finger slides over the touchpad: no press */
+    HELD(".22233333333333333333333.3", "-2-----------------------3");
+    HELD(".2d.", "-2Z-");
+    HELD(".6!88.8", "-6---8");             /* pressed while a program ran */
+    HELD(".0!00000000000000000000000.0", "-0------------------------0");
+    /* one key at a time: as 1.2 did it */
+    srand(5);
+    for (int n = 0; n < 400; n++) {
+        Keys k = {KEYS_HELD, 0, 0};
+        int was = 1, count = 0, last = 0;
+        for (int i = 0; i < 300;) {
+            const int key = rand() % 3 ? -1 : last ? last - 1 : rand() % 39;
+            last = key + 1;
+            for (int j = rand() % 60; j >= 0; j--, i++) {
+                int old = -1;
+                if (key < 0) was = 0;
+                else if (!was) was = 1, count = 0, old = key;
+                else if (key < 4 && ++count > 15 && count % 4 == 0) old = key;
+                const int now = keys_next(&k, key < 0 ? 0 : 1ull << key, 15, 28);
+                CHECK(now == old || i < 60, "look %d, key %d: %d, was %d", i, key, now, old);
+            }
+            last = 0;
+            for (int j = 0; j < 2; j++) keys_next(&k, 0, 15, 28), was = 0;
+        }
+    }
+}
+
+/* 1.2.1 */
+static void t_polish(void)
+{
+    /* Tempo closes by itself with something chosen: it is kept */
+    ready(33); to(38); app_end(&a); again(); CHECK(speed_of('t') == 38, "the speed is kept");
+    ready(33); go('m'); choose(1); app_end(&a); again(); CHECK(a.count == 3 && a.total == 4, "and what was hidden");
+    ready(33); const int s = find(PROGRAMS_FILE); app_end(&a); CHECK(s < 0 && find(PROGRAMS_FILE) < 0, "nothing chosen, nothing written");
+    ready(33); to(38); a.hurt = 1; app_end(&a); CHECK(find(PROGRAMS_FILE) < 0, "never after memory changed");
+    ready(33); to(38); writable = 0; app_end(&a); CHECK(!a.leave, "no way to save"); writable = 1;
+    /* messages go when another speed is chosen, unless nothing can be done any more */
+    fresh(24); app_start(&a, &HW); app_key(&a, K_SET); CHECK(a.message[0], "said"); app_key(&a, K_NONE); CHECK(a.message[0], "stays"); app_key(&a, K_LEFT); CHECK(!a.message[0] && a.chosen == 32, "gone");
+    app_key(&a, K_RIGHT); app_key(&a, K_SET); app_key(&a, K_RIGHT); CHECK(!a.message[0] && a.chosen == 33, "at the end too");
+    fresh(24); app_start(&a, &HW); hurt_at = 1; app_key(&a, K_SET); CHECK(a.locked, "locked"); app_key(&a, K_LEFT); CHECK(strstr(a.message, "reset"), "stays: %s", a.message);
+    /* the history up and down */
+    for (int n = 0; n <= HISTORY_KEPT; n++) {
+        fresh(33); app_start(&a, &HW);
+        for (int i = 0; i < n; i++) a.history[i] = (HistoryLine){(unsigned)i + 1, 288, 396, 395987, H_OK};
+        a.lines = n; app_key(&a, K_HISTORY); app_key(&a, K_UP); CHECK(a.history_open && !a.history_at, "top");
+        for (int i = 0; i < 50; i++) app_key(&a, K_DOWN), app_draw(&a, (uint16_t[PW * PH]){0});
+        CHECK(a.history_open && a.history_at == (n > HISTORY_ROWS ? n - HISTORY_ROWS : 0), "%d lines: %d", n, a.history_at);
+        app_key(&a, K_UP); CHECK(a.history_at == (n > HISTORY_ROWS ? n - HISTORY_ROWS - 1 : 0), "one up");
+        app_key(&a, K_LEAVE); CHECK(!a.history_open && !a.leave, "closed"); app_key(&a, K_HISTORY); CHECK(a.history_open && !a.history_at, "from the top again");
+    }
+}
+
 static void picture_of(const char *name, void (*draw)(const App *, uint16_t *))
 {
     static uint16_t p[PW * PH];
@@ -694,6 +773,8 @@ static void t_pictures(void)
     a.at = 57; picture("many");
     for (int i = 0; i < HISTORY_KEPT; i++) a.history[i] = (HistoryLine){999999960u + (unsigned)i, i % H_KINDS > 2 && i % H_KINDS < 5 ? 0 : 456, 396, 395987, (HistoryKind)(i % H_KINDS)};
     a.lines = HISTORY_KEPT; a.history_open = 1; picture("full_history");
+    for (int i = 0; i < HISTORY_KEPT; i++) a.history[i].number = 961u + (unsigned)i;
+    a.history_at = 12; picture("history_middle"); a.history_at = 31; picture("history_end");
     fresh(33); app_start(&a, &HW); a.history_open = 1; picture("no_history");
     fresh(33); present = 0; app_start(&a, &HW); app_key(&a, K_PROGRAMS); picture("no_programs");
     /* no message is lost, whatever a program is called: all its letters are in the lines, which aren't too wide */
@@ -708,14 +789,14 @@ static void t_pictures(void)
 
 int main(int argc, char **argv)
 {
-    static void (*const G[])(void) = {t_keys, t_freeze, t_faults, t_files, t_pictures, t_programs, t_summary, t_compare, t_fix, t_list, t_shortcut};
-    static const char *const N[] = {"app: keys", "app: freezes", "app: faults", "app: files", "app: pictures", "app: programs", "app: summary", "app: comparison", "app: tempo_396", "app: list", "app: shortcuts"};
+    static void (*const G[])(void) = {t_keys, t_freeze, t_faults, t_files, t_pictures, t_programs, t_summary, t_compare, t_fix, t_list, t_shortcut, t_held, t_polish};
+    static const char *const N[] = {"app: keys", "app: freezes", "app: faults", "app: files", "app: pictures", "app: programs", "app: summary", "app: comparison", "app: tempo_396", "app: list", "app: shortcuts", "app: keys held", "app: 1.2.1"};
     FILE *f = fopen("build/switch_arm.bin", "rb");
     arm_bytes = f ? (uint32_t)fread(arm_code, 1, sizeof arm_code, f) : 0;
     if (!arm_bytes) { puts("FAILED: no build/switch_arm.bin"); return 1; }
     fclose(f);
-    if (argc > 1 && !strcmp(argv[1], "groups")) { puts("11"); return 0; }
-    for (int i = 0; i < 11; i++) {
+    if (argc > 1 && !strcmp(argv[1], "groups")) { puts("13"); return 0; }
+    for (int i = 0; i < 13; i++) {
         if (argc > 1 && atoi(argv[1]) != i) continue;
         const unsigned c0 = checks, f0 = failed;
         G[i]();
